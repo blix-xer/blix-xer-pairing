@@ -14,6 +14,7 @@ const dirname = path.dirname(filename);
 const projectRoot = path.resolve(dirname, "..");
 
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
