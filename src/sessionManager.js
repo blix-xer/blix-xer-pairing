@@ -101,20 +101,27 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
         console.error("Could not mark a WhatsApp session as connected.");
       });
 
+      if (!requestState) return;
+
       if (!sessionMessageSent && socket.user?.id) {
         sessionMessageSent = true;
-        const { data } = requestState || {};
-        const sessionCode = data?.sessionCode;
+        const sessionCode = requestState.data?.sessionCode;
         if (sessionCode) {
           void socket.sendMessage(socket.user.id, {
             text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${sessionCode}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
+          }).then(() => {
+            requestState.sessionIdDelivered = true;
+            requestState.status = "connected";
           }).catch(() => {
+            requestState.sessionIdDelivered = false;
+            requestState.status = "delivery_failed";
             console.error("The private Session ID message could not be delivered.");
           });
         }
+      } else if (!socket.user?.id) {
+        requestState.sessionIdDelivered = false;
+        requestState.status = "delivery_failed";
       }
-
-      if (requestState) requestState.status = "connected";
     }
 
     if (connection === "close") {
@@ -272,7 +279,7 @@ export function getPairingStatus(requestId, suppliedToken) {
   if (!requestState || !constantTimeTokenMatch(requestState.accessToken, suppliedToken)) {
     return null;
   }
-  return { status: requestState.status };
+  return { status: requestState.status, sessionIdDelivered: requestState.sessionIdDelivered === true };
 }
 
 export async function restoreSessions() {
