@@ -1,23 +1,36 @@
 -- Run this SQL in the Supabase SQL Editor.
--- WhatsApp credentials must be encrypted by the Node.js server before insertion.
--- Do not add public or anon access policies to this table.
+-- This schema stores encrypted Baileys credentials and Signal keys separately.
+-- No public/anon policies are created. Only the trusted server may access it.
 
 create table if not exists public.whatsapp_sessions (
   id uuid primary key,
   phone_hash text not null unique,
-  encrypted_auth_state text not null,
-  encryption_version smallint not null default 1,
+  session_code text not null unique,
+  encrypted_creds text not null,
   status text not null default 'pending'
     check (status in ('pending', 'connected', 'logged_out', 'failed')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+create table if not exists public.whatsapp_session_keys (
+  session_id uuid not null references public.whatsapp_sessions(id) on delete cascade,
+  key_type text not null,
+  key_id text not null,
+  encrypted_value text not null,
+  updated_at timestamptz not null default now(),
+  primary key (session_id, key_type, key_id)
+);
+
 create index if not exists whatsapp_sessions_status_idx
   on public.whatsapp_sessions (status);
 
-alter table public.whatsapp_sessions enable row level security;
+create index if not exists whatsapp_session_keys_session_idx
+  on public.whatsapp_session_keys (session_id);
 
--- Intentionally no anon/authenticated policies.
--- Only the server may access this table using the Supabase service-role key.
--- Never expose that key to the browser or commit it to GitHub.
+alter table public.whatsapp_sessions enable row level security;
+alter table public.whatsapp_session_keys enable row level security;
+
+-- Intentionally no policies for anon/authenticated roles.
+-- The server uses a Supabase secret/service-role key and performs authorization itself.
+-- Never expose that key or SESSION_ENCRYPTION_KEY to browser code.
