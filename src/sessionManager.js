@@ -1,4 +1,3 @@
-import { createClient } from "@supabase/supabase-js";
 import { BufferJSON, initAuthCreds } from "@whiskeysockets/baileys";
 import makeWASocket, { Browsers, DisconnectReason } from "@whiskeysockets/baileys";
 import pino from "pino";
@@ -7,38 +6,12 @@ import {
   randomUUID
 } from "node:crypto";
 import { createDatabaseAuthState } from "./authStore.js";
+import { getSupabase, isConfigured } from "./database.js";
 import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
 
 const logger = pino({ level: "silent" });
 const sockets = new Map();
 const requests = new Map();
-let supabaseClient;
-
-export function isConfigured() {
-  return Boolean(
-    process.env.SUPABASE_URL &&
-    (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) &&
-    /^[a-fA-F0-9]{64}$/.test(process.env.SESSION_ENCRYPTION_KEY || "") &&
-    (process.env.PHONE_HASH_SECRET || "").length >= 32
-  );
-}
-
-export function getSupabase() {
-  if (!isConfigured()) {
-    throw new Error("Pairing service is not configured.");
-  }
-  if (!supabaseClient) {
-    const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
-    supabaseClient = createClient(process.env.SUPABASE_URL, key, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-        detectSessionInUrl: false
-      }
-    });
-  }
-  return supabaseClient;
-}
 
 function makeSessionCode() {
   return `Blix-xer:${randomBytes(12).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
@@ -153,6 +126,15 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
         }
         void setStatus(sessionId, "logged_out").catch(() => {});
         sockets.delete(sessionId);
+        return;
+      }
+
+      if (statusCode === DisconnectReason.restartRequired) {
+        setTimeout(() => {
+          void launchSocket(sessionId, null, requestState).catch(() => {
+            console.error("WhatsApp session could not complete its required reconnect.");
+          });
+        }, 1200);
         return;
       }
 
