@@ -1,0 +1,303 @@
+import { createClient } from "@supabase/supabase-js";
+import makeWASocket, { Browsers, DisconnectReason } from "@whiskeysockets/baileys";
+import pino from "pino";
+import {
+  createHash,
+  randomBytes,
+  randomUUID
+} from "node:crypto";
+import { createDatabaseAuthState } from "./authStore.js";
+import { decryptText, encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
+
+const logger = pino({ level: "silent" });
+const sockets = new Map();
+const requests = new Map();
+let supabaseClient;
+
+export function isConfigured() {
+  return Boolean(
+    process.env.SUPABASE_URL &&
+    (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) &&
+    /^[a-fA-F0-9]{64}$/.test(process.env.SESSION_ENCRYPTION_KEY || "") &&
+    (process.env.PHONE_HASH_SECRET || "").length >= 32
+  );
+}
+
+export function getSupabase() {
+  if (!isConfigured()) {
+    throw new Error("Pairing service is not configured.");
+  }
+  if (!supabaseClient) {
+    const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+    supabaseClient = createClient(process.env.SUPABASE_URL, key, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+        detectSessionInUrl: false
+      }
+    });
+  }
+  return supabaseClient;
+}
+
+function makeSessionCode() {
+  return `Blix-xer:${randomBytes(12).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
+}
+
+function normalizePhone(value) {
+  const phone = String(value || "").trim();
+  if (!/^[0-9]{8,15}$/.test(phone)) {
+    const error = new Error("Enter a valid phone number with country code, using digits only.");
+    error.statusCode = 400;
+    error.publicMessage = error.message;
+    throw error;
+  }
+  return phone;
+}
+
+async function setStatus(sessionId, status) {
+  const { error } = await getSupabase()
+    .from("whatsapp_sessions")
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq("id", sessionId);
+  if (error) throw new Error("Could not update the session status.");
+}
+
+async function removeSession(sessionId) {
+  const { error } = await getSupabase()
+    .from("whatsapp_sessions")
+    .delete()
+    .eq("id", sessionId);
+  if (error) throw new Error("Could not remove the incomplete session.");
+}
+
+function makeSocketOptions(auth) {
+  return {
+    auth: auth.state,
+    logger,
+    browser: Browsers.ubuntu("BLIX-XER Pairing"),
+    printQRInTerminal: false,
+    syncFullHistory: false,
+    markOnlineOnConnect: false
+  };
+}
+
+async function launchSocket(sessionId, phoneNumber = null, requestState = null) {
+  const previous = sockets.get(sessionId);
+  if (previous) {
+    try { previous.end(undefined); } catch {}
+    sockets.delete(sessionId);
+  }
+
+  const auth = await createDatabaseAuthState(sessionId);
+  const socket = makeWASocket(makeSocketOptions(auth));
+  sockets.set(sessionId, socket);
+
+  let pairingRequested = false;
+  let sessionMessageSent = false;
+
+  socket.ev.on("creds.update", () => {
+    void auth.saveCreds().catch(() => {
+      console.error("A WhatsApp credential update could not be saved.");
+    });
+  });
+
+  socket.ev.on("connection.update", (update) => {
+    const { connection, lastDisconnect, qr } = update;
+
+    if (
+      phoneNumber &&
+      !socket.authState.creds.registered &&
+      !pairingRequested &&
+      (connection === "connecting" || Boolean(qr))
+    ) {
+      pairingRequested = true;
+      void socket.requestPairingCode(phoneNumber).then((code) => {
+        if (requestState) {
+          requestState.code = code;
+          requestState.status = "pending";
+          requestState.resolveCode(code);
+        }
+      }).catch((error) => {
+        if (requestState) requestState.rejectCode(error);
+      });
+    }
+
+    if (connection === "open") {
+      void setStatus(sessionId, "connected").catch(() => {
+        console.error("Could not mark a WhatsApp session as connected.");
+      });
+
+      if (!sessionMessageSent && socket.user?.id) {
+        sessionMessageSent = true;
+        const { data } = requestState || {};
+        const sessionCode = data?.sessionCode;
+        if (sessionCode) {
+          void socket.sendMessage(socket.user.id, {
+            text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${sessionCode}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
+          }).catch(() => {
+            console.error("The private Session ID message could not be delivered.");
+          });
+        }
+      }
+
+      if (requestState) requestState.status = "connected";
+    }
+
+    if (connection === "close") {
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      if (statusCode === DisconnectReason.loggedOut) {
+        if (requestState) requestState.status = "logged_out";
+        void setStatus(sessionId, "logged_out").catch(() => {});
+        sockets.delete(sessionId);
+        return;
+      }
+
+      if (requestState && !socket.authState.creds.registered) {
+        requestState.status = "failed";
+        void setStatus(sessionId, "failed").catch(() => {});
+        sockets.delete(sessionId);
+        return;
+      }
+
+      if (socket.authState.creds.registered) {
+        setTimeout(() => {
+          void launchSocket(sessionId).catch(() => {
+            console.error("A saved WhatsApp session could not reconnect.");
+          });
+        }, 3000);
+      }
+    }
+  });
+
+  return socket;
+}
+
+export async function startPairing(rawPhone) {
+  if (!isConfigured()) {
+    const error = new Error("Pairing service is not configured yet. The administrator must connect Supabase and set the server secrets.");
+    error.statusCode = 503;
+    error.publicMessage = error.message;
+    throw error;
+  }
+
+  const phone = normalizePhone(rawPhone);
+  const phoneHash = hashPhoneNumber(phone);
+  const supabase = getSupabase();
+
+  const { data: existing, error: lookupError } = await supabase
+    .from("whatsapp_sessions")
+    .select("id, status")
+    .eq("phone_hash", phoneHash)
+    .maybeSingle();
+
+  if (lookupError) throw new Error("Could not check for an existing WhatsApp session.");
+  if (existing && ["pending", "connected"].includes(existing.status)) {
+    const error = new Error("This WhatsApp number already has a pending or connected session.");
+    error.statusCode = 409;
+    error.publicMessage = error.message;
+    throw error;
+  }
+  if (existing) await removeSession(existing.id);
+
+  const sessionId = randomUUID();
+  const sessionCode = makeSessionCode();
+  const requestId = randomUUID();
+  const accessToken = randomBytes(32).toString("base64url");
+  const initialCreds = encryptText("{}", `${sessionId}:creds`);
+
+  const { error: insertError } = await supabase
+    .from("whatsapp_sessions")
+    .insert({
+      id: sessionId,
+      phone_hash: phoneHash,
+      session_code: sessionCode,
+      encrypted_creds: initialCreds,
+      status: "pending"
+    });
+
+  if (insertError) throw new Error("Could not create a new WhatsApp session.");
+
+  let resolveCode;
+  let rejectCode;
+  const codePromise = new Promise((resolve, reject) => {
+    resolveCode = resolve;
+    rejectCode = reject;
+  });
+
+  const requestState = {
+    accessToken,
+    status: "starting",
+    code: null,
+    data: { sessionCode },
+    resolveCode,
+    rejectCode
+  };
+  requests.set(requestId, requestState);
+
+  const expiry = setTimeout(() => {
+    const current = requests.get(requestId);
+    if (current && current.status !== "connected") {
+      current.status = "failed";
+      const socket = sockets.get(sessionId);
+      if (socket) {
+        try { socket.end(undefined); } catch {}
+        sockets.delete(sessionId);
+      }
+      void removeSession(sessionId).catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+  expiry.unref?.();
+
+  try {
+    await launchSocket(sessionId, phone, requestState);
+    const code = await Promise.race([
+      codePromise,
+      new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("WhatsApp did not provide a pairing code in time.")), 45000);
+        timer.unref?.();
+      })
+    ]);
+
+    return { requestId, accessToken, code };
+  } catch (error) {
+    requestState.status = "failed";
+    const socket = sockets.get(sessionId);
+    if (socket) {
+      try { socket.end(undefined); } catch {}
+      sockets.delete(sessionId);
+    }
+    await removeSession(sessionId).catch(() => {});
+    const publicError = new Error("Could not generate a pairing code. Please wait a moment and try again.");
+    publicError.statusCode = 502;
+    publicError.publicMessage = publicError.message;
+    throw publicError;
+  }
+}
+
+export function getPairingStatus(requestId, suppliedToken) {
+  const requestState = requests.get(requestId);
+  if (!requestState || !constantTimeTokenMatch(requestState.accessToken, suppliedToken)) {
+    return null;
+  }
+  return { status: requestState.status };
+}
+
+export async function restoreSessions() {
+  if (!isConfigured()) return;
+  const { data, error } = await getSupabase()
+    .from("whatsapp_sessions")
+    .select("id, status")
+    .eq("status", "connected");
+
+  if (error) throw new Error("Could not load saved WhatsApp sessions.");
+
+  for (const session of data || []) {
+    try {
+      await launchSocket(session.id);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    } catch {
+      console.error("A saved WhatsApp session could not be started.");
+    }
+  }
+}
