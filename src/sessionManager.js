@@ -269,12 +269,12 @@ export async function startPairing(rawPhone) {
     resolveCode = resolve;
     rejectCode = reject;
   });
+  void codePromise.catch(() => {});
 
   const requestState = {
     accessToken,
     status: "starting",
     code: null,
-    data: { sessionCode },
     resolveCode,
     rejectCode
   };
