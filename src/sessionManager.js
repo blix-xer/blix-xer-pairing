@@ -14,7 +14,7 @@ const sockets = new Map();
 const requests = new Map();
 
 function makeSessionCode() {
-  return `Blix-xer:${randomBytes(12).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
+  return `Blix-xer:${randomBytes(5).toString("hex")}`;
 }
 
 function normalizePhone(value) {
@@ -135,13 +135,15 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   });
 
   socket.ev.on("connection.update", (update) => {
+    if (sockets.get(sessionId) !== socket) return;
+
     const { connection, lastDisconnect, qr } = update;
 
     if (
       phoneNumber &&
       !socket.authState.creds.registered &&
       !pairingRequested &&
-      (connection === "connecting" || Boolean(qr))
+      Boolean(qr)
     ) {
       pairingRequested = true;
       void socket.requestPairingCode(phoneNumber).then((code) => {
