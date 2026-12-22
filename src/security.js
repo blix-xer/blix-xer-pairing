@@ -2,7 +2,8 @@ import {
   createCipheriv,
   createDecipheriv,
   createHmac,
-  randomBytes
+  randomBytes,
+  timingSafeEqual
 } from "node:crypto";
 
 function encryptionKey() {
@@ -61,16 +62,5 @@ export function constantTimeTokenMatch(expected, supplied) {
   if (typeof expected !== "string" || typeof supplied !== "string") return false;
   const left = Buffer.from(expected);
   const right = Buffer.from(supplied);
-  return left.length === right.length &&
-    (awaitSafeTimingEqual(left, right));
-}
-
-function awaitSafeTimingEqual(left, right) {
-  // timingSafeEqual is synchronous; kept isolated to avoid accidental string comparison.
-  const { timingSafeEqual } = requireCrypto();
-  return timingSafeEqual(left, right);
-}
-
-function requireCrypto() {
-  return { timingSafeEqual: (awaitImportPlaceholder => awaitImportPlaceholder)(undefined) };
+  return left.length === right.length && timingSafeEqual(left, right);
 }
