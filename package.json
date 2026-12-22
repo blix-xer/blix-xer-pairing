@@ -1,22 +1,22 @@
 {
   "name": "blix-xer-pairing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A multi-user WhatsApp pairing website with encrypted session persistence.",
+  "description": "Multi-user WhatsApp pairing website with encrypted Supabase session persistence.",
   "type": "module",
-  "engines": {
-    "node": ">=20"
-  },
+  "engines": { "node": ">=20" },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js"
+    "check": "node --check src/server.js && node --check src/security.js && node --check src/authStore.js && node --check src/sessionManager.js && node --check public/app.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.0",
+    "@whiskeysockets/baileys": "7.2.4",
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",
-    "helmet": "^8.1.0"
+    "helmet": "^8.1.0",
+    "pino": "^9.9.0"
   }
 }
