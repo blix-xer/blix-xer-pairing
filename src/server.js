@@ -4,7 +4,8 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isConfigured, startPairing, getPairingStatus, restoreSessions } from "./sessionManager.js";
+import { startPairing, getPairingStatus, restoreSessions } from "./sessionManager.js";
+import { isConfigured } from "./database.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -66,7 +67,7 @@ app.post("/api/pairing", pairingLimiter, async (request, response) => {
 
 app.get("/api/pairing/:requestId", (request, response) => {
   response.set("Cache-Control", "no-store");
-  const token = request.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  const token = request.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
   const result = getPairingStatus(request.params.requestId, token);
   if (!result) return response.status(404).json({ error: "Pairing request expired or not found." });
   response.json(result);
