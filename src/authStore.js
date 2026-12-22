@@ -5,7 +5,7 @@ import {
   proto
 } from "@whiskeysockets/baileys";
 import pino from "pino";
-import { getSupabase } from "./sessionManager.js";
+import { getSupabase } from "./database.js";
 import { decryptText, encryptText } from "./security.js";
 
 const logger = pino({ level: "silent" });
