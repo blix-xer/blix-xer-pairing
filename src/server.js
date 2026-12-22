@@ -4,6 +4,7 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isConfigured, startPairing, getPairingStatus, restoreSessions } from "./sessionManager.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -12,8 +13,21 @@ const dirname = path.dirname(filename);
 const projectRoot = path.resolve(dirname, "..");
 
 app.disable("x-powered-by");
-app.use(helmet());
-app.use(express.json({ limit: "16kb" }));
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"]
+    }
+  }
+}));
+app.use(express.json({ limit: "8kb" }));
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -23,11 +37,40 @@ const apiLimiter = rateLimit({
   message: { error: "Too many requests. Please try again later." }
 });
 
+const pairingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 2,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Pairing limit reached. Please wait before trying again." }
+});
+
 app.get("/api/health", (_request, response) => {
-  response.json({ ok: true, service: "blix-xer-pairing" });
+  response.set("Cache-Control", "no-store");
+  response.json({ ok: true, service: "blix-xer-pairing", pairingConfigured: isConfigured() });
 });
 
 app.use("/api", apiLimiter);
+
+app.post("/api/pairing", pairingLimiter, async (request, response) => {
+  response.set("Cache-Control", "no-store");
+  try {
+    const phone = typeof request.body?.phone === "string" ? request.body.phone : "";
+    const result = await startPairing(phone);
+    response.status(201).json(result);
+  } catch (error) {
+    const status = Number(error?.statusCode) || 400;
+    response.status(status).json({ error: error?.publicMessage || "Unable to start pairing. Please try again later." });
+  }
+});
+
+app.get("/api/pairing/:requestId", (request, response) => {
+  response.set("Cache-Control", "no-store");
+  const token = request.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  const result = getPairingStatus(request.params.requestId, token);
+  if (!result) return response.status(404).json({ error: "Pairing request expired or not found." });
+  response.json(result);
+});
 
 app.use(express.static(path.join(projectRoot, "public"), {
   extensions: ["html"],
@@ -38,10 +81,16 @@ app.use((request, response) => {
   if (request.path.startsWith("/api/")) {
     return response.status(404).json({ error: "API route not found." });
   }
-
   return response.status(404).send("Page not found.");
 });
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`Pairing website foundation listening on port ${port}`);
+  console.log(`BLIX-XER pairing service listening on port ${port}`);
+  if (isConfigured()) {
+    void restoreSessions().catch(() => {
+      console.error("Saved sessions could not be restored. Check server configuration and database availability.");
+    });
+  } else {
+    console.warn("Pairing is disabled until Supabase and encryption environment variables are configured.");
+  }
 });
