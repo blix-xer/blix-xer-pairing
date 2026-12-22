@@ -239,7 +239,7 @@ export async function startPairing(rawPhone) {
 
   const expiry = setTimeout(() => {
     const current = requests.get(requestId);
-    if (current && current.status !== "connected") {
+    if (current && !["connected", "delivery_failed"].includes(current.status)) {
       current.status = "failed";
       const socket = sockets.get(sessionId);
       if (socket) {
