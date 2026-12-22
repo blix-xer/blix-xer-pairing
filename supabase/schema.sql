@@ -7,6 +7,7 @@ create table if not exists public.whatsapp_sessions (
   phone_hash text not null unique,
   session_code text not null unique,
   encrypted_creds text not null,
+  session_id_delivered boolean not null default false,
   status text not null default 'pending'
     check (status in ('pending', 'connected', 'logged_out', 'failed')),
   created_at timestamptz not null default now(),
@@ -17,6 +18,7 @@ create table if not exists public.whatsapp_sessions (
 alter table public.whatsapp_sessions
   add column if not exists session_code text,
   add column if not exists encrypted_creds text,
+  add column if not exists session_id_delivered boolean not null default false,
   add column if not exists encryption_version smallint not null default 1,
   add column if not exists encrypted_auth_state text;
 
