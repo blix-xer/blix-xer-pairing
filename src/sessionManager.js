@@ -68,9 +68,10 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
   let pairingRequested = false;
   let sessionMessageSent = false;
+  let saveQueue = Promise.resolve();
 
   socket.ev.on("creds.update", () => {
-    void auth.saveCreds().catch(() => {
+    saveQueue = saveQueue.then(() => auth.saveCreds()).catch(() => {
       console.error("A WhatsApp credential update could not be saved.");
     });
   });
@@ -137,11 +138,13 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       }
 
       if (statusCode === DisconnectReason.restartRequired) {
-        setTimeout(() => {
-          void launchSocket(sessionId, null, requestState).catch(() => {
-            console.error("WhatsApp session could not complete its required reconnect.");
-          });
-        }, 1200);
+        void saveQueue.finally(() => {
+          setTimeout(() => {
+            void launchSocket(sessionId, null, requestState).catch(() => {
+              console.error("WhatsApp session could not complete its required reconnect.");
+            });
+          }, 1200);
+        });
         return;
       }
 
