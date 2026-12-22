@@ -44,6 +44,64 @@ async function removeSession(sessionId) {
   if (error) throw new Error("Could not remove the incomplete session.");
 }
 
+async function deliverSessionCode(sessionId, socket, requestState = null) {
+  const { data: session, error: readError } = await getSupabase()
+    .from("whatsapp_sessions")
+    .select("session_code, session_id_delivered")
+    .eq("id", sessionId)
+    .single();
+
+  if (readError || !session) {
+    if (requestState) requestState.status = "delivery_failed";
+    console.error("The saved Session ID could not be loaded for delivery.");
+    return;
+  }
+
+  if (session.session_id_delivered) {
+    if (requestState) {
+      requestState.sessionIdDelivered = true;
+      requestState.status = "connected";
+    }
+    return;
+  }
+
+  if (!socket.user?.id) {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    return;
+  }
+
+  try {
+    await socket.sendMessage(socket.user.id, {
+      text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${session.session_code}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
+    });
+
+    const { error: updateError } = await getSupabase()
+      .from("whatsapp_sessions")
+      .update({
+        session_id_delivered: true,
+        updated_at: new Date().toISOString()
+      })
+      .eq("id", sessionId)
+      .eq("session_id_delivered", false);
+
+    if (updateError) throw new Error("Could not record Session ID delivery.");
+
+    if (requestState) {
+      requestState.sessionIdDelivered = true;
+      requestState.status = "connected";
+    }
+  } catch {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    console.error("The private Session ID message could not be delivered or recorded.");
+  }
+}
+
 function makeSocketOptions(auth) {
   return {
     auth: auth.state,
@@ -67,7 +125,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   sockets.set(sessionId, socket);
 
   let pairingRequested = false;
-  let sessionMessageSent = false;
+  let deliveryStarted = false;
   let saveQueue = Promise.resolve();
 
   socket.ev.on("creds.update", () => {
@@ -102,26 +160,14 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
         console.error("Could not mark a WhatsApp session as connected.");
       });
 
-      if (!requestState) return;
+      if (requestState?.expiryTimer) {
+        clearTimeout(requestState.expiryTimer);
+        requestState.expiryTimer = null;
+      }
 
-      if (!sessionMessageSent && socket.user?.id) {
-        sessionMessageSent = true;
-        const sessionCode = requestState.data?.sessionCode;
-        if (sessionCode) {
-          void socket.sendMessage(socket.user.id, {
-            text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${sessionCode}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
-          }).then(() => {
-            requestState.sessionIdDelivered = true;
-            requestState.status = "connected";
-          }).catch(() => {
-            requestState.sessionIdDelivered = false;
-            requestState.status = "delivery_failed";
-            console.error("The private Session ID message could not be delivered.");
-          });
-        }
-      } else if (!socket.user?.id) {
-        requestState.sessionIdDelivered = false;
-        requestState.status = "delivery_failed";
+      if (!deliveryStarted) {
+        deliveryStarted = true;
+        void deliverSessionCode(sessionId, socket, requestState);
       }
     }
 
@@ -249,17 +295,19 @@ export async function startPairing(rawPhone) {
       void removeSession(sessionId).catch(() => {});
     }
   }, 5 * 60 * 1000);
+  requestState.expiryTimer = expiry;
   expiry.unref?.();
 
   try {
     await launchSocket(sessionId, phone, requestState);
+    let codeTimer;
     const code = await Promise.race([
       codePromise,
       new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("WhatsApp did not provide a pairing code in time.")), 45000);
-        timer.unref?.();
+        codeTimer = setTimeout(() => reject(new Error("WhatsApp did not provide a pairing code in time.")), 45000);
+        codeTimer.unref?.();
       })
-    ]);
+    ]).finally(() => clearTimeout(codeTimer));
 
     return { requestId, accessToken, code };
   } catch (error) {
