@@ -59,9 +59,15 @@ async function pollStatus(requestId, accessToken, signal) {
       if (!response.ok) throw new Error("Pairing status expired. Request a new code.");
       const data = await response.json();
 
-      if (data.status === "connected") {
+      if (data.status === "connected" && data.sessionIdDelivered) {
         pairStatusElement.textContent = "Connected! Your Session ID has been sent privately to your WhatsApp chat.";
         statusElement.textContent = "WhatsApp pairing completed successfully.";
+        codeElement.textContent = "CONNECTED";
+        return;
+      }
+      if (data.status === "delivery_failed") {
+        pairStatusElement.textContent = "WhatsApp connected, but Session ID delivery could not be confirmed. Check your WhatsApp chat.";
+        statusElement.textContent = "Connection succeeded, but the private Session ID message needs attention.";
         codeElement.textContent = "CONNECTED";
         return;
       }
