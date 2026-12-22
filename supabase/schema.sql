@@ -13,6 +13,20 @@ create table if not exists public.whatsapp_sessions (
   updated_at timestamptz not null default now()
 );
 
+-- Compatibility for projects that may have applied the earlier draft schema.
+alter table public.whatsapp_sessions
+  add column if not exists session_code text,
+  add column if not exists encrypted_creds text,
+  add column if not exists encryption_version smallint not null default 1,
+  add column if not exists encrypted_auth_state text;
+
+-- The earlier draft required encrypted_auth_state; the current code writes encrypted_creds.
+alter table public.whatsapp_sessions
+  alter column encrypted_auth_state drop not null;
+
+create unique index if not exists whatsapp_sessions_session_code_uidx
+  on public.whatsapp_sessions (session_code);
+
 create table if not exists public.whatsapp_session_keys (
   session_id uuid not null references public.whatsapp_sessions(id) on delete cascade,
   key_type text not null,
