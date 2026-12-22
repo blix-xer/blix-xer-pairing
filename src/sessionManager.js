@@ -1,13 +1,13 @@
 import { createClient } from "@supabase/supabase-js";
+import { BufferJSON, initAuthCreds } from "@whiskeysockets/baileys";
 import makeWASocket, { Browsers, DisconnectReason } from "@whiskeysockets/baileys";
 import pino from "pino";
 import {
-  createHash,
   randomBytes,
   randomUUID
 } from "node:crypto";
 import { createDatabaseAuthState } from "./authStore.js";
-import { decryptText, encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
+import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
 
 const logger = pino({ level: "silent" });
 const sockets = new Map();
@@ -204,7 +204,10 @@ export async function startPairing(rawPhone) {
   const sessionCode = makeSessionCode();
   const requestId = randomUUID();
   const accessToken = randomBytes(32).toString("base64url");
-  const initialCreds = encryptText("{}", `${sessionId}:creds`);
+  const initialCreds = encryptText(
+    JSON.stringify(initAuthCreds(), BufferJSON.replacer),
+    `${sessionId}:creds`
+  );
 
   const { error: insertError } = await supabase
     .from("whatsapp_sessions")
