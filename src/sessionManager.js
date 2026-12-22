@@ -147,7 +147,10 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     if (connection === "close") {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       if (statusCode === DisconnectReason.loggedOut) {
-        if (requestState) requestState.status = "logged_out";
+        if (requestState) {
+          requestState.status = "logged_out";
+          requestState.rejectCode(new Error("WhatsApp logged out before pairing completed."));
+        }
         void setStatus(sessionId, "logged_out").catch(() => {});
         sockets.delete(sessionId);
         return;
@@ -155,6 +158,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (requestState && !socket.authState.creds.registered) {
         requestState.status = "failed";
+        requestState.rejectCode(new Error("WhatsApp connection closed before pairing completed."));
         void setStatus(sessionId, "failed").catch(() => {});
         sockets.delete(sessionId);
         return;
@@ -238,6 +242,9 @@ export async function startPairing(rawPhone) {
   };
   requests.set(requestId, requestState);
 
+  const requestCleanup = setTimeout(() => requests.delete(requestId), 10 * 60 * 1000);
+  requestCleanup.unref?.();
+
   const expiry = setTimeout(() => {
     const current = requests.get(requestId);
     if (current && current.status !== "connected") {
@@ -288,7 +295,14 @@ export function getPairingStatus(requestId, suppliedToken) {
 
 export async function restoreSessions() {
   if (!isConfigured()) return;
-  const { data, error } = await getSupabase()
+  const supabase = getSupabase();
+  const staleBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  await supabase.from("whatsapp_sessions")
+    .delete()
+    .eq("status", "pending")
+    .lt("created_at", staleBefore);
+
+  const { data, error } = await supabase
     .from("whatsapp_sessions")
     .select("id, status")
     .eq("status", "connected");
