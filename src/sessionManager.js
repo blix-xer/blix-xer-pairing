@@ -138,6 +138,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     if (sockets.get(sessionId) !== socket) return;
 
     const { connection, lastDisconnect, qr } = update;
+    if (connection) console.info("[pairing] WhatsApp connection state:", connection);
 
     if (
       phoneNumber &&
@@ -146,13 +147,19 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       Boolean(qr)
     ) {
       pairingRequested = true;
+      console.info("[pairing] Requesting WhatsApp pairing code.");
       void socket.requestPairingCode(phoneNumber).then((code) => {
+        console.info("[pairing] WhatsApp pairing code generated.");
         if (requestState) {
           requestState.code = code;
           requestState.status = "pending";
           requestState.resolveCode(code);
         }
       }).catch((error) => {
+        console.error("[pairing] Pairing code request failed:", {
+          name: error?.name || "Error",
+          statusCode: error?.output?.statusCode || error?.statusCode || null
+        });
         if (requestState) requestState.rejectCode(error);
       });
     }
@@ -175,6 +182,10 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
     if (connection === "close") {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
+      console.warn("[pairing] WhatsApp connection closed:", {
+        statusCode: statusCode || null,
+        errorName: lastDisconnect?.error?.name || "UnknownError"
+      });
       if (statusCode === DisconnectReason.loggedOut) {
         if (requestState) {
           requestState.status = "logged_out";
@@ -313,6 +324,10 @@ export async function startPairing(rawPhone) {
 
     return { requestId, accessToken, code };
   } catch (error) {
+    console.error("[pairing] Pairing startup failed:", {
+      name: error?.name || "Error",
+      statusCode: error?.output?.statusCode || error?.statusCode || null
+    });
     requestState.status = "failed";
     const socket = sockets.get(sessionId);
     if (socket) {
