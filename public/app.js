@@ -65,8 +65,23 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "CONNECTED";
         return;
       }
+      if (data.status === "syncing") {
+        pairStatusElement.textContent = "WhatsApp connected. Syncing securely before creating and sending your Session ID…";
+        statusElement.textContent = "Please keep this page open while WhatsApp finishes syncing.";
+        codeElement.textContent = "SYNCING…";
+      }
+      if (data.status === "sending") {
+        pairStatusElement.textContent = "WhatsApp is ready. Preparing and sending your Session ID privately…";
+        statusElement.textContent = "Sending your Session ID to your WhatsApp chat.";
+        codeElement.textContent = "SENDING…";
+      }
+      if (data.status === "awaiting_delivery") {
+        pairStatusElement.textContent = "Session ID sent. Waiting for WhatsApp to confirm delivery…";
+        statusElement.textContent = "Keep this page open while delivery is confirmed.";
+        codeElement.textContent = "VERIFYING…";
+      }
       if (data.status === "delivery_failed") {
-        pairStatusElement.textContent = "WhatsApp connected, but Session ID delivery could not be confirmed. Check your WhatsApp chat.";
+        pairStatusElement.textContent = "WhatsApp connected, but delivery confirmation did not arrive. Keep this page open and contact the service administrator before trying again.";
         statusElement.textContent = "Connection succeeded, but the private Session ID message needs attention.";
         codeElement.textContent = "CONNECTED";
         return;
