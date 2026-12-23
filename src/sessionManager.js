@@ -70,14 +70,49 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
+    console.error("[pairing] Session ID delivery skipped: WhatsApp socket has no user JID.");
+    return;
+  }
+
+  const recipientJid = socket.user.id;
+  const recipientDomain = recipientJid.includes("@")
+    ? recipientJid.slice(recipientJid.lastIndexOf("@"))
+    : "unknown";
+
+  let sentMessage;
+  try {
+    console.info("[pairing] Attempting private Session ID delivery:", {
+      recipientDomain
+    });
+
+    sentMessage = await socket.sendMessage(recipientJid, {
+      text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${session.session_code}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
+    });
+
+    const returnedRemoteJid = sentMessage?.key?.remoteJid;
+    const returnedRemoteDomain = typeof returnedRemoteJid === "string" && returnedRemoteJid.includes("@")
+      ? returnedRemoteJid.slice(returnedRemoteJid.lastIndexOf("@"))
+      : "unknown";
+
+    console.info("[pairing] WhatsApp sendMessage completed:", {
+      recipientDomain,
+      returnedRemoteDomain,
+      messageKeyReturned: Boolean(sentMessage?.key?.id),
+      fromMe: sentMessage?.key?.fromMe === true
+    });
+  } catch (error) {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    console.error("[pairing] WhatsApp sendMessage failed:", {
+      errorName: error?.name || "Error",
+      statusCode: error?.output?.statusCode || error?.statusCode || null
+    });
     return;
   }
 
   try {
-    await socket.sendMessage(socket.user.id, {
-      text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${session.session_code}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
-    });
-
     const { error: updateError } = await getSupabase()
       .from("whatsapp_sessions")
       .update({
@@ -87,18 +122,22 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
       .eq("id", sessionId)
       .eq("session_id_delivered", false);
 
-    if (updateError) throw new Error("Could not record Session ID delivery.");
+    if (updateError) throw updateError;
 
     if (requestState) {
       requestState.sessionIdDelivered = true;
       requestState.status = "connected";
     }
-  } catch {
+    console.info("[pairing] Session ID delivery state recorded in Supabase.");
+  } catch (error) {
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
-    console.error("The private Session ID message could not be delivered or recorded.");
+    console.error("[pairing] WhatsApp message was accepted, but delivery state could not be recorded:", {
+      errorName: error?.name || "Error",
+      statusCode: error?.code || error?.statusCode || null
+    });
   }
 }
 
