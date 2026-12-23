@@ -12,6 +12,8 @@ import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security
 const logger = pino({ level: "silent" });
 const sockets = new Map();
 const requests = new Map();
+const deliveryTrackers = new WeakMap();
+
 
 function makeSessionCode() {
   return `Blix-xer:${randomBytes(5).toString("hex")}`;
@@ -44,6 +46,31 @@ async function removeSession(sessionId) {
   if (error) throw new Error("Could not remove the incomplete session.");
 }
 
+async function waitForDeliveryConfirmation(socket, messageId, timeoutMs = 45000) {
+  const tracker = deliveryTrackers.get(socket);
+  if (!tracker) return { confirmed: false, status: null };
+
+  const existingStatus = tracker.statuses.get(messageId);
+  if (existingStatus === 0) return { confirmed: false, status: existingStatus };
+  if (typeof existingStatus === "number" && existingStatus >= 3) {
+    return { confirmed: true, status: existingStatus };
+  }
+
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      tracker.waiters.delete(messageId);
+      resolve({ confirmed: false, status: tracker.statuses.get(messageId) ?? null });
+    }, timeoutMs);
+    timeout.unref?.();
+
+    tracker.waiters.set(messageId, (status) => {
+      clearTimeout(timeout);
+      tracker.waiters.delete(messageId);
+      resolve({ confirmed: status >= 3, status });
+    });
+  });
+}
+
 async function deliverSessionCode(sessionId, socket, requestState = null) {
   const { data: session, error: readError } = await getSupabase()
     .from("whatsapp_sessions")
@@ -53,7 +80,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
 
   if (readError || !session) {
     if (requestState) requestState.status = "delivery_failed";
-    console.error("The saved Session ID could not be loaded for delivery.");
+    console.error("[pairing] The saved Session ID could not be loaded for delivery.");
     return;
   }
 
@@ -74,6 +101,15 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
     return;
   }
 
+  if (requestState) requestState.status = "syncing";
+  console.info("[pairing] Waiting for WhatsApp connection to settle before Session ID delivery.");
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+
+  if (sockets.get(sessionId) !== socket) {
+    console.warn("[pairing] Session ID delivery paused because the WhatsApp connection changed during sync.");
+    return;
+  }
+
   const recipientJid = socket.user.id;
   const recipientDomain = recipientJid.includes("@")
     ? recipientJid.slice(recipientJid.lastIndexOf("@"))
@@ -81,12 +117,16 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
 
   let sentMessage;
   try {
-    console.info("[pairing] Attempting private Session ID delivery:", {
-      recipientDomain
-    });
+    if (requestState) requestState.status = "sending";
+    console.info("[pairing] Sending private Session ID message:", { recipientDomain });
 
     sentMessage = await socket.sendMessage(recipientJid, {
-      text: `BLIX-XER SESSION CONNECTED\n\nYour Session ID:\n${session.session_code}\n\nKeep this ID private. Do not share your WhatsApp credentials or pairing code.`
+      text: `BLIX-XER SESSION CONNECTED
+
+Your Session ID:
+${session.session_code}
+
+Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
     });
 
     const returnedRemoteJid = sentMessage?.key?.remoteJid;
@@ -94,20 +134,45 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
       ? returnedRemoteJid.slice(returnedRemoteJid.lastIndexOf("@"))
       : "unknown";
 
-    console.info("[pairing] WhatsApp sendMessage completed:", {
+    console.info("[pairing] WhatsApp sendMessage returned:", {
       recipientDomain,
       returnedRemoteDomain,
       messageKeyReturned: Boolean(sentMessage?.key?.id),
       fromMe: sentMessage?.key?.fromMe === true
     });
+
+    if (!sentMessage?.key?.id) {
+      throw new Error("WhatsApp did not return a message identifier.");
+    }
   } catch (error) {
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
-    console.error("[pairing] WhatsApp sendMessage failed:", {
+    console.error("[pairing] WhatsApp Session ID send failed:", {
       errorName: error?.name || "Error",
       statusCode: error?.output?.statusCode || error?.statusCode || null
+    });
+    return;
+  }
+
+  if (requestState) requestState.status = "awaiting_delivery";
+  console.info("[pairing] Waiting for WhatsApp delivery acknowledgement.");
+
+  const acknowledgement = await waitForDeliveryConfirmation(
+    socket,
+    sentMessage.key.id,
+    45000
+  );
+
+  if (!acknowledgement.confirmed) {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    console.warn("[pairing] Session ID delivery was not confirmed by WhatsApp:", {
+      acknowledgementStatus: acknowledgement.status,
+      timedOut: acknowledgement.status === null
     });
     return;
   }
@@ -128,13 +193,15 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
       requestState.sessionIdDelivered = true;
       requestState.status = "connected";
     }
-    console.info("[pairing] Session ID delivery state recorded in Supabase.");
+    console.info("[pairing] WhatsApp delivery acknowledgement confirmed and recorded in Supabase:", {
+      acknowledgementStatus: acknowledgement.status
+    });
   } catch (error) {
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
-    console.error("[pairing] WhatsApp message was accepted, but delivery state could not be recorded:", {
+    console.error("[pairing] WhatsApp confirmed the message, but delivery state could not be recorded:", {
       errorName: error?.name || "Error",
       statusCode: error?.code || error?.statusCode || null
     });
@@ -162,6 +229,23 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   const auth = await createDatabaseAuthState(sessionId);
   const socket = makeWASocket(makeSocketOptions(auth));
   sockets.set(sessionId, socket);
+
+  const deliveryTracker = { statuses: new Map(), waiters: new Map() };
+  deliveryTrackers.set(socket, deliveryTracker);
+  socket.ev.on("messages.update", (updates) => {
+    for (const { key, update } of updates) {
+      if (!key?.fromMe || !key.id || typeof update?.status !== "number") continue;
+      deliveryTracker.statuses.set(key.id, update.status);
+      if (deliveryTracker.statuses.size > 100) {
+        const oldestId = deliveryTracker.statuses.keys().next().value;
+        deliveryTracker.statuses.delete(oldestId);
+      }
+      const waiter = deliveryTracker.waiters.get(key.id);
+      if (waiter && (update.status === 0 || update.status >= 3)) {
+        waiter(update.status);
+      }
+    }
+  });
 
   let pairingRequested = false;
   let deliveryStarted = false;
@@ -204,6 +288,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     }
 
     if (connection === "open") {
+      if (requestState) requestState.status = "syncing";
       void setStatus(sessionId, "connected").catch(() => {
         console.error("Could not mark a WhatsApp session as connected.");
       });
