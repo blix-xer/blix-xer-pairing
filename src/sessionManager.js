@@ -71,7 +71,7 @@ async function waitForDeliveryConfirmation(socket, messageId, timeoutMs = 45000)
   });
 }
 
-async function deliverSessionCode(sessionId, socket, requestState = null) {
+async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
   const { data: session, error: readError } = await getSupabase()
     .from("whatsapp_sessions")
     .select("session_code, session_id_delivered")
@@ -85,6 +85,11 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
   }
 
   if (session.session_id_delivered) {
+    await flushAuthSaves();
+    if (sockets.get(sessionId) === socket) {
+      sockets.delete(sessionId);
+      try { socket.end(undefined); } catch {}
+    }
     if (requestState) {
       requestState.sessionIdDelivered = true;
       requestState.status = "connected";
@@ -181,16 +186,22 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
   }
 
   try {
-    const { error: updateError } = await getSupabase()
+    // Persist the final credential snapshot before advertising the handoff.
+    await flushAuthSaves();
+
+    const { data: updatedSession, error: updateError } = await getSupabase()
       .from("whatsapp_sessions")
       .update({
         session_id_delivered: true,
         updated_at: new Date().toISOString()
       })
       .eq("id", sessionId)
-      .eq("session_id_delivered", false);
+      .eq("session_id_delivered", false)
+      .select("id")
+      .maybeSingle();
 
     if (updateError) throw updateError;
+    if (!updatedSession) throw new Error("Session handoff state was not updated.");
 
     if (requestState) {
       requestState.sessionIdDelivered = true;
@@ -199,6 +210,12 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
     console.info("[pairing] WhatsApp delivery acknowledgement confirmed and recorded in Supabase:", {
       acknowledgementStatus: acknowledgement.status
     });
+
+    // Relinquish the WhatsApp connection so SPIDER-MD is the only active client.
+    if (sockets.get(sessionId) === socket) {
+      sockets.delete(sessionId);
+      try { socket.end(undefined); } catch {}
+    }
   } catch (error) {
     if (requestState) {
       requestState.sessionIdDelivered = false;
@@ -253,9 +270,15 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   let pairingRequested = false;
   let deliveryStarted = false;
   let saveQueue = Promise.resolve();
+  let saveError = null;
+  const flushAuthSaves = async () => {
+    await saveQueue;
+    if (saveError) throw new Error("The final WhatsApp credential snapshot could not be saved.");
+  };
 
   socket.ev.on("creds.update", () => {
-    saveQueue = saveQueue.then(() => auth.saveCreds()).catch(() => {
+    saveQueue = saveQueue.then(() => auth.saveCreds()).catch((error) => {
+      saveError = error;
       console.error("A WhatsApp credential update could not be saved.");
     });
   });
@@ -303,7 +326,10 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (!deliveryStarted) {
         deliveryStarted = true;
-        void deliverSessionCode(sessionId, socket, requestState);
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves).catch(() => {
+          if (requestState) requestState.status = "delivery_failed";
+          console.error("[pairing] Session handoff could not safely complete because authentication was not fully saved.");
+        });
       }
     }
 
@@ -326,6 +352,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       if (statusCode === DisconnectReason.restartRequired) {
         void saveQueue.finally(() => {
           setTimeout(() => {
+            if (sockets.get(sessionId) !== socket) return;
             void launchSocket(sessionId, null, requestState).catch(() => {
               console.error("WhatsApp session could not complete its required reconnect.");
             });
@@ -344,6 +371,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (socket.authState.creds.registered) {
         setTimeout(() => {
+          if (sockets.get(sessionId) !== socket) return;
           void launchSocket(sessionId).catch(() => {
             console.error("A saved WhatsApp session could not reconnect.");
           });
@@ -488,8 +516,9 @@ export async function restoreSessions() {
 
   const { data, error } = await supabase
     .from("whatsapp_sessions")
-    .select("id, status")
-    .eq("status", "connected");
+    .select("id, status, session_id_delivered")
+    .eq("status", "connected")
+    .eq("session_id_delivered", false);
 
   if (error) throw new Error("Could not load saved WhatsApp sessions.");
 
