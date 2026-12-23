@@ -11,7 +11,9 @@ A public, multi-user WhatsApp pairing website built with Express, Baileys, and S
 - Connected to the `main` branch of this repository with automatic deployment enabled.
 - Uses a Supabase PostgreSQL project for persistent session and authentication data.
 - The latest code adds a WhatsApp connection-settling period, visible sync/send/verification states, and acknowledgement-based Session ID delivery.
+- The account JID is normalized before sending the Session ID to the user's own chat, avoiding device-suffixed JID routing.
 - Session ID delivery is marked complete only after Baileys reports a direct-message delivery acknowledgement; `sendMessage()` returning by itself is not treated as proof of delivery.
+- The website keeps the sync-complete stage visible during sending and reports delivery as unconfirmed rather than displaying a false connected-success label.
 - Sanitized diagnostics cover connection-state changes, send results, acknowledgement timeouts, and delivery-state persistence.
 - Diagnostic logs deliberately omit phone numbers, pairing codes, Session IDs, access tokens, and WhatsApp credentials.
 

@@ -1,5 +1,5 @@
 import { BufferJSON, initAuthCreds } from "@whiskeysockets/baileys";
-import makeWASocket, { Browsers, DisconnectReason } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, DisconnectReason, jidNormalizedUser } from "@whiskeysockets/baileys";
 import pino from "pino";
 import {
   randomBytes,
@@ -110,7 +110,10 @@ async function deliverSessionCode(sessionId, socket, requestState = null) {
     return;
   }
 
-  const recipientJid = socket.user.id;
+  // Normalize the account JID before sending. Linked-device JIDs may contain
+  // a device suffix; sending to that raw device JID can route the self-chat
+  // message incorrectly or make it invisible in the account's normal chat.
+  const recipientJid = jidNormalizedUser(socket.user.id);
   const recipientDomain = recipientJid.includes("@")
     ? recipientJid.slice(recipientJid.lastIndexOf("@"))
     : "unknown";

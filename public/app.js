@@ -71,19 +71,19 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "SYNCING…";
       }
       if (data.status === "sending") {
-        pairStatusElement.textContent = "WhatsApp is ready. Preparing and sending your Session ID privately…";
-        statusElement.textContent = "Sending your Session ID to your WhatsApp chat.";
+        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. Sending your Session ID privately…";
+        statusElement.textContent = "Please keep this page open while the private message is sent.";
         codeElement.textContent = "SENDING…";
       }
       if (data.status === "awaiting_delivery") {
-        pairStatusElement.textContent = "Session ID sent. Waiting for WhatsApp to confirm delivery…";
-        statusElement.textContent = "Keep this page open while delivery is confirmed.";
+        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. WhatsApp accepted the message; waiting for device-delivery confirmation…";
+        statusElement.textContent = "The Session ID has been submitted to WhatsApp. Keep this page open while delivery is checked.";
         codeElement.textContent = "VERIFYING…";
       }
       if (data.status === "delivery_failed") {
-        pairStatusElement.textContent = "WhatsApp connected, but delivery confirmation did not arrive. Keep this page open and contact the service administrator before trying again.";
-        statusElement.textContent = "Connection succeeded, but the private Session ID message needs attention.";
-        codeElement.textContent = "CONNECTED";
+        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. Session ID delivery is NOT confirmed. Do not pair again; contact the service administrator.";
+        statusElement.textContent = "Your WhatsApp session is connected, but the Session ID message was not confirmed as delivered.";
+        codeElement.textContent = "DELIVERY UNCONFIRMED";
         return;
       }
       if (data.status === "failed" || data.status === "logged_out") {
