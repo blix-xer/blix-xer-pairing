@@ -68,7 +68,7 @@ app.post("/api/pairing", pairingLimiter, async (request, response) => {
 
 app.get("/api/pairing/:requestId", (request, response) => {
   response.set("Cache-Control", "no-store");
-  const token = request.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
+  const token = request.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
   const result = getPairingStatus(request.params.requestId, token);
   if (!result) return response.status(404).json({ error: "Pairing request expired or not found." });
   response.json(result);
@@ -76,7 +76,12 @@ app.get("/api/pairing/:requestId", (request, response) => {
 
 app.use(express.static(path.join(projectRoot, "public"), {
   extensions: ["html"],
-  maxAge: process.env.NODE_ENV === "production" ? "1h" : 0
+  maxAge: 0,
+  setHeaders(response) {
+    response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    response.setHeader("Pragma", "no-cache");
+    response.setHeader("Expires", "0");
+  }
 }));
 
 app.use((request, response) => {
