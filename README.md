@@ -10,7 +10,9 @@ A public, multi-user WhatsApp pairing website built with Express, Baileys, and S
 - Hosted as a Render Node.js web service on the Free plan.
 - Connected to the `main` branch of this repository with automatic deployment enabled.
 - Uses a Supabase PostgreSQL project for persistent session and authentication data.
-- The latest deployment includes sanitized pairing diagnostics for connection-state changes, pairing-code generation failures, connection-close status codes, and startup failures.
+- The latest code adds a WhatsApp connection-settling period, visible sync/send/verification states, and acknowledgement-based Session ID delivery.
+- Session ID delivery is marked complete only after Baileys reports a direct-message delivery acknowledgement; `sendMessage()` returning by itself is not treated as proof of delivery.
+- Sanitized diagnostics cover connection-state changes, send results, acknowledgement timeouts, and delivery-state persistence.
 - Diagnostic logs deliberately omit phone numbers, pairing codes, Session IDs, access tokens, and WhatsApp credentials.
 
 The service deployment and health check have been confirmed. Successful pairing with a real WhatsApp account should be treated as **not yet verified** until an end-to-end pairing attempt completes successfully.
@@ -23,8 +25,9 @@ The service deployment and health check have been confirmed. Successful pairing 
 - Encrypted storage of WhatsApp credentials and Signal keys in Supabase.
 - AES-256-GCM authenticated encryption with per-record context.
 - Keyed HMAC hashing of phone numbers instead of storing them as plaintext.
-- Session ID delivery to the connected WhatsApp account's own chat.
-- Session delivery state stored in the database to avoid unnecessary duplicate delivery after a restart.
+- Session ID delivery to the connected WhatsApp account's own chat, after a short connection-settling period.
+- Live browser progress states for WhatsApp syncing, sending, and delivery verification.
+- Session delivery state is stored only after WhatsApp confirms delivery, avoiding false success when `sendMessage()` merely returns.
 - Session restoration for saved connected sessions when the server starts.
 - Authenticated, short-lived pairing-status polling.
 - HTTP security headers, request-size limits, and API/pairing rate limits.
@@ -77,8 +80,9 @@ Do not commit `.env`, Supabase secret keys, encryption keys, pairing codes, Sess
 3. The server creates a separate session record and requests a Baileys pairing code.
 4. The pairing code is returned only to the browser that initiated that request.
 5. The user enters the code in WhatsApp under **Linked devices**.
-6. When WhatsApp connects, the server stores the connected state and privately sends the generated BLIX-XER Session ID to that WhatsApp account.
-7. The server records whether Session ID delivery succeeded.
+6. When WhatsApp connects, the website shows a syncing state while the server allows the connection to settle for five seconds. The Session ID was already generated and stored securely when the pairing request began.
+7. The server privately sends the Session ID to the connected WhatsApp account's own chat.
+8. The server waits up to 45 seconds for Baileys to report a direct-message delivery acknowledgement. Only then is the delivery flag set; a send return without an acknowledgement is reported as unconfirmed.
 
 The pairing-status endpoint requires a random bearer token associated with the request. The token and request state are held in server memory and are short-lived. The server does not return stored WhatsApp credentials or Signal keys through the website API.
 
@@ -137,7 +141,7 @@ The current session manager assumes a **single active application instance**. Do
 - **Pairing code not generated:** Check the Render application logs for the sanitized `[pairing]` diagnostics. Do not share pairing codes or secrets in logs or screenshots.
 - **WhatsApp says it could not link the device:** Check the connection-state and sanitized close-status diagnostics around the attempt. A live web deployment alone does not establish that WhatsApp pairing succeeded.
 - **Health endpoint reports `pairingConfigured: false`:** Verify that all required server-side environment variables are set in the hosting dashboard. Never paste their values into an issue or chat.
-- **Session ID not received:** Check whether the connection reached the open state and whether the logs report a private delivery failure. Do not post the Session ID publicly.
+- **Session ID not received:** Keep the pairing page open during syncing and delivery verification. Check the sanitized logs for the send result and WhatsApp delivery acknowledgement. A successful `sendMessage()` return alone is not proof of delivery. Do not post the Session ID publicly.
 
 ## Project checks
 
