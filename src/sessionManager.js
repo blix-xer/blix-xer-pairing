@@ -277,7 +277,10 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   };
 
   socket.ev.on("creds.update", () => {
-    saveQueue = saveQueue.then(() => auth.saveCreds()).catch((error) => {
+    saveQueue = saveQueue.then(async () => {
+      saveError = null;
+      await auth.saveCreds();
+    }).catch((error) => {
       saveError = error;
       console.error("A WhatsApp credential update could not be saved.");
     });
