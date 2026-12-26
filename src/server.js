@@ -57,7 +57,7 @@ app.use("/api", apiLimiter);
 
 app.post("/api/session/logout", async (request, response) => {
   response.set("Cache-Control", "no-store");
-  const sessionCode = request.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
+  const sessionCode = request.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
   try {
     const updated = await markSessionLoggedOut(sessionCode);
     if (!updated) return response.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
