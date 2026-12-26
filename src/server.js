@@ -4,7 +4,7 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startPairing, getPairingStatus, restoreSessions } from "./sessionManager.js";
+import { startPairing, getPairingStatus, markSessionLoggedOut, restoreSessions } from "./sessionManager.js";
 import { isConfigured } from "./database.js";
 import { normalizePhone } from "./phoneNumber.js";
 
@@ -54,6 +54,20 @@ app.get("/api/health", (_request, response) => {
 });
 
 app.use("/api", apiLimiter);
+
+app.post("/api/session/logout", async (request, response) => {
+  response.set("Cache-Control", "no-store");
+  const sessionCode = request.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
+  try {
+    const updated = await markSessionLoggedOut(sessionCode);
+    if (!updated) return response.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
+    console.info("[pairing] Confirmed WhatsApp logout recorded.");
+    return response.json({ status: true });
+  } catch (error) {
+    console.error("[pairing] Could not record WhatsApp logout:", error?.message || "Unknown error");
+    return response.status(503).json({ status: false, error: "Could not update the session status." });
+  }
+});
 
 app.post("/api/pairing", pairingLimiter, async (request, response) => {
   response.set("Cache-Control", "no-store");
