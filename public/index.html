@@ -22,13 +22,13 @@
     <section class="panel" aria-labelledby="panel-title">
       <p class="eyebrow">MULTI-USER SESSION CONNECT</p>
       <h2 id="panel-title">Connect your WhatsApp</h2>
-      <p class="intro">Enter your own WhatsApp number with country code to generate a pairing code.</p>
+      <p class="intro">Enter your own WhatsApp number. Indian 10-digit mobile numbers are accepted; other countries should include the country code.</p>
 
       <form id="pair-form">
         <label for="phone">Phone number with country code</label>
-        <input id="phone" name="phone" type="tel" inputmode="numeric"
-          autocomplete="tel" placeholder="Example: 919876543210"
-          minlength="8" maxlength="15" pattern="[0-9]{8,15}" required>
+        <input id="phone" name="phone" type="tel" inputmode="tel"
+          autocomplete="tel" placeholder="Example: +91 98765 43210"
+          minlength="8" maxlength="20" pattern="[+0-9 ()-]{8,20}" required>
         <button id="pair-button" type="submit">GENERATE PAIRING CODE</button>
       </form>
 
