@@ -17,6 +17,12 @@ test("normalizes international dialing prefixes and formatting", () => {
   assert.equal(normalizePhone("+1 (202) 555-0123"), "12025550123");
 });
 
+test("rejects incomplete Indian numbers with the +91 country code", () => {
+  for (const value of ["91912345678", "+91 912345678"]) {
+    assert.throws(() => normalizePhone(value), { statusCode: 400 });
+  }
+});
+
 test("rejects incomplete, overlong, and non-phone input", () => {
   for (const value of ["", "12345", "1234567890123456", "abc9876543210", "+91-abc"]) {
     assert.throws(() => normalizePhone(value), { statusCode: 400 });
