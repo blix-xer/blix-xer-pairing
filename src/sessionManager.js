@@ -19,17 +19,6 @@ function makeSessionCode() {
   return `Blix-xer:${randomBytes(5).toString("hex")}`;
 }
 
-function normalizePhone(value) {
-  const phone = String(value || "").trim();
-  if (!/^[0-9]{8,15}$/.test(phone)) {
-    const error = new Error("Enter a valid phone number with country code, using digits only.");
-    error.statusCode = 400;
-    error.publicMessage = error.message;
-    throw error;
-  }
-  return phone;
-}
-
 async function setStatus(sessionId, status) {
   const { error } = await getSupabase()
     .from("whatsapp_sessions")
@@ -296,24 +285,30 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       phoneNumber &&
       !socket.authState.creds.registered &&
       !pairingRequested &&
-      Boolean(qr)
+      (connection === "connecting" || Boolean(qr))
     ) {
+      // Baileys pairing-code mode does not require the QR payload itself.
+      // Wait briefly for the websocket to initialize, then request the code.
       pairingRequested = true;
-      console.info("[pairing] Requesting WhatsApp pairing code.");
-      void socket.requestPairingCode(phoneNumber).then((code) => {
-        console.info("[pairing] WhatsApp pairing code generated.");
-        if (requestState) {
-          requestState.code = code;
-          requestState.status = "pending";
-          requestState.resolveCode(code);
-        }
-      }).catch((error) => {
-        console.error("[pairing] Pairing code request failed:", {
-          name: error?.name || "Error",
-          statusCode: error?.output?.statusCode || error?.statusCode || null
+      const pairingTimer = setTimeout(() => {
+        if (sockets.get(sessionId) !== socket || socket.authState.creds.registered) return;
+        console.info("[pairing] Requesting WhatsApp pairing code.");
+        void socket.requestPairingCode(phoneNumber).then((code) => {
+          console.info("[pairing] WhatsApp pairing code generated.");
+          if (requestState) {
+            requestState.code = code;
+            requestState.status = "pending";
+            requestState.resolveCode(code);
+          }
+        }).catch((error) => {
+          console.error("[pairing] Pairing code request failed:", {
+            name: error?.name || "Error",
+            statusCode: error?.output?.statusCode || error?.statusCode || null
+          });
+          if (requestState) requestState.rejectCode(error);
         });
-        if (requestState) requestState.rejectCode(error);
-      });
+      }, 3000);
+      pairingTimer.unref?.();
     }
 
     if (connection === "open") {
