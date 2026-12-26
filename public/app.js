@@ -11,9 +11,19 @@ pairForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (pollController) pollController.abort();
 
-  const phone = document.querySelector("#phone").value.trim();
-  if (!/^[0-9]{8,15}$/.test(phone)) {
-    statusElement.textContent = "Enter 8–15 digits, including your country code.";
+  const phoneInput = document.querySelector("#phone").value.trim();
+  let phone = phoneInput;
+  if (!/^[+\\d\\s().-]+$/.test(phone)) {
+    statusElement.textContent = "Enter a valid phone number. You may use +, spaces, brackets, or hyphens.";
+    return;
+  }
+  phone = phone.replace(/[\\s().-]/g, "");
+  if (phone.startsWith("+")) phone = phone.slice(1);
+  if (phone.startsWith("00")) phone = phone.slice(2);
+  if (/^0[6-9]\\d{9}$/.test(phone)) phone = "91" + phone.slice(1);
+  else if (/^[6-9]\\d{9}$/.test(phone)) phone = "91" + phone;
+  if (!/^\\d{8,15}$/.test(phone)) {
+    statusElement.textContent = "Enter a valid international number (8–15 digits), including the country code.";
     return;
   }
 
