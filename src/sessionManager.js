@@ -13,7 +13,6 @@ import { normalizePhone } from "./phoneNumber.js";
 const logger = pino({ level: "silent" });
 const sockets = new Map();
 const requests = new Map();
-const deliveryTrackers = new WeakMap();
 
 
 function makeSessionCode() {
@@ -36,29 +35,16 @@ async function removeSession(sessionId) {
   if (error) throw new Error("Could not remove the incomplete session.");
 }
 
-async function waitForDeliveryConfirmation(socket, messageId, timeoutMs = 45000) {
-  const tracker = deliveryTrackers.get(socket);
-  if (!tracker) return { confirmed: false, status: null };
-
-  const existingStatus = tracker.statuses.get(messageId);
-  if (existingStatus === 0) return { confirmed: false, status: existingStatus };
-  if (typeof existingStatus === "number" && existingStatus >= 3) {
-    return { confirmed: true, status: existingStatus };
-  }
-
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => {
-      tracker.waiters.delete(messageId);
-      resolve({ confirmed: false, status: tracker.statuses.get(messageId) ?? null });
-    }, timeoutMs);
-    timeout.unref?.();
-
-    tracker.waiters.set(messageId, (status) => {
-      clearTimeout(timeout);
-      tracker.waiters.delete(messageId);
-      resolve({ confirmed: status >= 3, status });
-    });
-  });
+function withTimeout(promise, timeoutMs, stage) {
+  let timeout;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timeout = setTimeout(() => {
+        reject(new Error(`${stage} timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+    })
+  ]).finally(() => clearTimeout(timeout));
 }
 
 async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
@@ -154,41 +140,29 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
     return;
   }
 
-  if (requestState) requestState.status = "awaiting_delivery";
-  console.info("[pairing] Waiting for WhatsApp delivery acknowledgement.");
-
-  const acknowledgement = await waitForDeliveryConfirmation(
-    socket,
-    sentMessage.key.id,
-    45000
-  );
-
-  if (!acknowledgement.confirmed) {
-    if (requestState) {
-      requestState.sessionIdDelivered = false;
-      requestState.status = "delivery_failed";
-    }
-    console.warn("[pairing] Session ID delivery was not confirmed by WhatsApp:", {
-      acknowledgementStatus: acknowledgement.status,
-      timedOut: acknowledgement.status === null
-    });
-    return;
-  }
+  console.info("[pairing] WhatsApp accepted the Session ID message; proceeding without waiting for a delivery receipt.");
 
   try {
     // Persist the final credential snapshot before advertising the handoff.
-    await flushAuthSaves();
+    console.info("[pairing] Saving the final WhatsApp credential snapshot.");
+    await withTimeout(flushAuthSaves(), 30000, "Credential persistence");
+    console.info("[pairing] Final WhatsApp credential snapshot saved.");
 
-    const { data: updatedSession, error: updateError } = await getSupabase()
-      .from("whatsapp_sessions")
-      .update({
-        session_id_delivered: true,
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", sessionId)
-      .eq("session_id_delivered", false)
-      .select("id")
-      .maybeSingle();
+    console.info("[pairing] Recording Session ID handoff state in Supabase.");
+    const { data: updatedSession, error: updateError } = await withTimeout(
+      getSupabase()
+        .from("whatsapp_sessions")
+        .update({
+          session_id_delivered: true,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", sessionId)
+        .eq("session_id_delivered", false)
+        .select("id")
+        .maybeSingle(),
+      20000,
+      "Session handoff database update"
+    );
 
     if (updateError) throw updateError;
     if (!updatedSession) throw new Error("Session handoff state was not updated.");
@@ -197,9 +171,7 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
       requestState.sessionIdDelivered = true;
       requestState.status = "connected";
     }
-    console.info("[pairing] WhatsApp delivery acknowledgement confirmed and recorded in Supabase:", {
-      acknowledgementStatus: acknowledgement.status
-    });
+    console.info("[pairing] Session ID handoff recorded successfully in Supabase.");
 
     // Relinquish the WhatsApp connection so SPIDER-MD is the only active client.
     if (sockets.get(sessionId) === socket) {
@@ -211,8 +183,9 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
-    console.error("[pairing] WhatsApp confirmed the message, but delivery state could not be recorded:", {
+    console.error("[pairing] Session ID was sent, but the handoff could not be finalized:", {
       errorName: error?.name || "Error",
+      errorMessage: error?.message || "Unknown error",
       statusCode: error?.code || error?.statusCode || null
     });
   }
@@ -239,23 +212,6 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   const auth = await createDatabaseAuthState(sessionId);
   const socket = makeWASocket(makeSocketOptions(auth));
   sockets.set(sessionId, socket);
-
-  const deliveryTracker = { statuses: new Map(), waiters: new Map() };
-  deliveryTrackers.set(socket, deliveryTracker);
-  socket.ev.on("messages.update", (updates) => {
-    for (const { key, update } of updates) {
-      if (!key?.fromMe || !key.id || typeof update?.status !== "number") continue;
-      deliveryTracker.statuses.set(key.id, update.status);
-      if (deliveryTracker.statuses.size > 100) {
-        const oldestId = deliveryTracker.statuses.keys().next().value;
-        deliveryTracker.statuses.delete(oldestId);
-      }
-      const waiter = deliveryTracker.waiters.get(key.id);
-      if (waiter && (update.status === 0 || update.status >= 3)) {
-        waiter(update.status);
-      }
-    }
-  });
 
   let pairingRequested = false;
   let deliveryStarted = false;
