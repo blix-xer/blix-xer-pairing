@@ -8,6 +8,7 @@ import {
 import { createDatabaseAuthState } from "./authStore.js";
 import { getSupabase, isConfigured } from "./database.js";
 import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
+import { normalizePhone } from "./phoneNumber.js";
 
 const logger = pino({ level: "silent" });
 const sockets = new Map();
