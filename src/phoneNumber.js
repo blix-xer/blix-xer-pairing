@@ -21,6 +21,15 @@ export function normalizePhone(value) {
   if (/^0[6-9]\d{9}$/.test(phone)) phone = `91${phone.slice(1)}`;
   else if (/^[6-9]\d{9}$/.test(phone)) phone = `91${phone}`;
 
+  // India uses country calling code 91 followed by a 10-digit mobile number.
+  // Do not let the generic international length check accept incomplete +91 numbers.
+  if (phone.startsWith("91") && !/^91[6-9]\d{9}$/.test(phone)) {
+    const error = new Error(PHONE_ERROR);
+    error.statusCode = 400;
+    error.publicMessage = "For India, enter +91 followed by a valid 10-digit mobile number, or enter the 10-digit number alone.";
+    throw error;
+  }
+
   if (!/^\d{8,15}$/.test(phone)) {
     const error = new Error(PHONE_ERROR);
     error.statusCode = 400;
