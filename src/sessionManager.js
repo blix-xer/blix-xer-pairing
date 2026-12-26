@@ -460,6 +460,35 @@ export function getPairingStatus(requestId, suppliedToken) {
   return { status: requestState.status, sessionIdDelivered: requestState.sessionIdDelivered === true };
 }
 
+export async function markSessionLoggedOut(sessionCode) {
+  if (!/^Blix-xer:[a-fA-F0-9]{10}$/.test(sessionCode || "")) {
+    return false;
+  }
+
+  const supabase = getSupabase();
+  const { data: session, error: lookupError } = await supabase
+    .from("whatsapp_sessions")
+    .select("id, status")
+    .eq("session_code", sessionCode)
+    .eq("session_id_delivered", true)
+    .maybeSingle();
+
+  if (lookupError) throw new Error("Could not verify the WhatsApp session logout.");
+  if (!session || !["connected", "logged_out"].includes(session.status)) return false;
+  if (session.status === "logged_out") return true;
+
+  const { data: updated, error: updateError } = await supabase
+    .from("whatsapp_sessions")
+    .update({ status: "logged_out", updated_at: new Date().toISOString() })
+    .eq("id", session.id)
+    .eq("status", "connected")
+    .select("id")
+    .maybeSingle();
+
+  if (updateError) throw new Error("Could not record the WhatsApp session logout.");
+  return Boolean(updated);
+}
+
 export async function restoreSessions() {
   if (!isConfigured()) return;
   const supabase = getSupabase();
