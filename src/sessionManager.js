@@ -384,7 +384,18 @@ export async function startPairing(rawPhone) {
       status: "pending"
     });
 
-  if (insertError) throw new Error("Could not create a new WhatsApp session.");
+  if (insertError) {
+    // Two requests for the same number can pass the initial lookup at nearly
+    // the same time. The database's unique phone_hash index is the final
+    // concurrency guard; report that race as the same safe duplicate response.
+    if (insertError.code === "23505") {
+      const error = new Error("This WhatsApp number already has a pending or connected session.");
+      error.statusCode = 409;
+      error.publicMessage = error.message;
+      throw error;
+    }
+    throw new Error("Could not create a new WhatsApp session.");
+  }
 
   let resolveCode;
   let rejectCode;
