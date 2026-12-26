@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPairing, getPairingStatus, restoreSessions } from "./sessionManager.js";
 import { isConfigured } from "./database.js";
+import { normalizePhone } from "./phoneNumber.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -57,7 +58,7 @@ app.use("/api", apiLimiter);
 app.post("/api/pairing", pairingLimiter, async (request, response) => {
   response.set("Cache-Control", "no-store");
   try {
-    const phone = typeof request.body?.phone === "string" ? request.body.phone : "";
+    const phone = normalizePhone(typeof request.body?.phone === "string" ? request.body.phone : "");
     const result = await startPairing(phone);
     response.status(201).json(result);
   } catch (error) {
