@@ -57,7 +57,7 @@ pairForm.addEventListener("submit", async (event) => {
 });
 
 async function pollStatus(requestId, accessToken, signal) {
-  const deadline = Date.now() + 5 * 60 * 1000;
+  const deadline = Date.now() + 60 * 60 * 1000;
 
   while (Date.now() < deadline && !signal.aborted) {
     try {
@@ -91,10 +91,9 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "VERIFYING…";
       }
       if (data.status === "delivery_failed") {
-        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. Session ID delivery is NOT confirmed. Do not pair again; contact the service administrator.";
-        statusElement.textContent = "Your WhatsApp session is connected, but the Session ID message was not confirmed as delivered.";
-        codeElement.textContent = "DELIVERY UNCONFIRMED";
-        return;
+        pairStatusElement.textContent = "WhatsApp is connected, but message delivery is not confirmed yet. The service will keep retrying automatically.";
+        statusElement.textContent = "Please keep this page open. Do not generate another pairing code while delivery retries are running.";
+        codeElement.textContent = "RETRYING DELIVERY…";
       }
       if (data.status === "failed" || data.status === "logged_out") {
         pairStatusElement.textContent = "Pairing did not complete. Please request a new code.";
