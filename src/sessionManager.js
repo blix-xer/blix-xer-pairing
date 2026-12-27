@@ -15,6 +15,62 @@ const sockets = new Map();
 const requests = new Map();
 
 
+function createDeliveryAckWaiter(socket) {
+  const observed = new Map();
+  let targetMessageId = null;
+  let resolveDelivery;
+  let timer = null;
+  let settled = false;
+
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    socket.ev.off("messages.update", onMessagesUpdate);
+  };
+
+  const onMessagesUpdate = (updates = []) => {
+    for (const item of updates) {
+      const messageId = item?.key?.id;
+      const status = Number(item?.update?.status);
+      if (!messageId || item?.key?.fromMe !== true || !Number.isFinite(status) || status < 3) continue;
+      observed.set(messageId, status);
+      if (messageId === targetMessageId && !settled) {
+        settled = true;
+        cleanup();
+        resolveDelivery?.(true);
+      }
+    }
+  };
+
+  socket.ev.on("messages.update", onMessagesUpdate);
+
+  return {
+    waitFor(messageId, timeoutMs = 45000) {
+      targetMessageId = messageId;
+      if ((observed.get(messageId) || 0) >= 3) {
+        cleanup();
+        return Promise.resolve(true);
+      }
+      return new Promise((resolve) => {
+        resolveDelivery = resolve;
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(false);
+        }, timeoutMs);
+        timer.unref?.();
+      });
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveDelivery?.(false);
+    }
+  };
+}
+
 function makeSessionCode() {
   return `Blix-xer:${randomBytes(5).toString("hex")}`;
 }
@@ -100,6 +156,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
     : "unknown";
 
   let sentMessage;
+  const deliveryAck = createDeliveryAckWaiter(socket);
   try {
     if (requestState) requestState.status = "sending";
     console.info("[pairing] Sending private Session ID message:", { recipientDomain });
@@ -129,6 +186,7 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
       throw new Error("WhatsApp did not return a message identifier.");
     }
   } catch (error) {
+    deliveryAck.cancel();
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
@@ -140,7 +198,20 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
     return;
   }
 
-  console.info("[pairing] WhatsApp accepted the Session ID message; proceeding without waiting for a delivery receipt.");
+  if (requestState) requestState.status = "awaiting_delivery";
+  console.info("[pairing] WhatsApp accepted the Session ID message; waiting for its delivery acknowledgement.");
+
+  const deliveryConfirmed = await deliveryAck.waitFor(sentMessage.key.id, 45000);
+  if (!deliveryConfirmed) {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    console.warn("[pairing] Session ID delivery was not acknowledged before the verification timeout.");
+    return;
+  }
+
+  console.info("[pairing] WhatsApp confirmed delivery of the Session ID message.");
 
   try {
     // Persist the final credential snapshot before advertising the handoff.
@@ -305,13 +376,17 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       }
 
       if (statusCode === DisconnectReason.restartRequired) {
-        void saveQueue.finally(() => {
-          setTimeout(() => {
-            if (sockets.get(sessionId) !== socket) return;
-            void launchSocket(sessionId, null, requestState).catch(() => {
-              console.error("WhatsApp session could not complete its required reconnect.");
-            });
-          }, 1200);
+        // Baileys requires a fresh socket after 515. Do not reconnect until the
+        // latest credentials have been durably written; otherwise the next
+        // socket can authenticate with stale pre-pairing credentials and get 401.
+        void flushAuthSaves().then(() => new Promise((resolve) => {
+          setTimeout(resolve, 1200);
+        })).then(() => {
+          if (sockets.get(sessionId) !== socket) return;
+          return launchSocket(sessionId, null, requestState);
+        }).catch(() => {
+          console.error("[pairing] Required WhatsApp reconnect was stopped because the latest credentials could not be persisted.");
+          if (requestState) requestState.status = "failed";
         });
         return;
       }
