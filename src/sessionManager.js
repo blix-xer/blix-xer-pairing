@@ -99,7 +99,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
   }
 
   if (!socket.user?.id) {
-    if (requestState) requestState.status = "delivery_failed";
+    if (requestState) requestState.status = "awaiting_delivery";
     throw new Error("WhatsApp socket has no connected account JID.");
   }
 
@@ -192,7 +192,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       } catch {
         console.error("[pairing] Could not persist the send retry; the delivery lease will expire for recovery.");
       }
-      if (requestState) requestState.status = "delivery_failed";
+      if (requestState) requestState.status = "awaiting_delivery";
       console.warn("[pairing] Queued message send failed; it will be retried.", {
         step: delivery.step,
         retryDelayMs: delay,
@@ -219,7 +219,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       } catch {
         console.error("[pairing] Acknowledgement timed out and retry state could not be saved; the lease will expire for recovery.");
       }
-      if (requestState) requestState.status = "delivery_failed";
+      if (requestState) requestState.status = "awaiting_delivery";
       console.warn("[pairing] Message delivery remains unconfirmed; queued retry scheduled.", {
         step: delivery.step,
         retryDelayMs: delay
@@ -232,7 +232,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       await markDeliveryComplete(delivery, workerId);
       console.info("[pairing] Delivery acknowledgement persisted:", { step: delivery.step });
     } catch (error) {
-      if (requestState) requestState.status = "delivery_failed";
+      if (requestState) requestState.status = "awaiting_delivery";
       console.error("[pairing] WhatsApp acknowledged the message, but its queue state could not be saved. Recovery will retry after the lease expires.");
       scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 95000);
       return;
@@ -248,7 +248,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
     .catch((error) => {
       if (requestState) {
         requestState.sessionIdDelivered = false;
-        requestState.status = "delivery_failed";
+        requestState.status = "awaiting_delivery";
       }
       console.error("[pairing] Persistent Session ID delivery worker failed:", {
         errorName: error?.name || "Error",
@@ -357,7 +357,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       if (!deliveryStarted) {
         deliveryStarted = true;
         void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves).catch(() => {
-          if (requestState) requestState.status = "delivery_failed";
+          if (requestState) requestState.status = "awaiting_delivery";
           console.error("[pairing] Session handoff could not safely complete because authentication was not fully saved.");
         });
       }
@@ -498,7 +498,7 @@ export async function startPairing(rawPhone) {
 
   const expiry = setTimeout(() => {
     const current = requests.get(requestId);
-    if (current && !["connected", "delivery_failed"].includes(current.status)) {
+    if (current && !["connected", "awaiting_delivery"].includes(current.status)) {
       current.status = "failed";
       const socket = sockets.get(sessionId);
       if (socket) {
