@@ -242,7 +242,14 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
 
 async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
   const active = deliveryWorkers.get(sessionId);
-  if (active) return active;
+  if (active) {
+    if (active.socket === socket) return active.promise;
+    return active.promise.finally(() => {
+      if (sockets.get(sessionId) === socket) {
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
+      }
+    });
+  }
 
   const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves)
     .catch((error) => {
@@ -259,10 +266,10 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
       }
     })
     .finally(() => {
-      if (deliveryWorkers.get(sessionId) === worker) deliveryWorkers.delete(sessionId);
+      if (deliveryWorkers.get(sessionId)?.promise === worker) deliveryWorkers.delete(sessionId);
     });
 
-  deliveryWorkers.set(sessionId, worker);
+  deliveryWorkers.set(sessionId, { socket, promise: worker });
   return worker;
 }
 
