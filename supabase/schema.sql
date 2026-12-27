@@ -91,14 +91,21 @@ security invoker
 set search_path = public
 as $$
   with candidate as (
-    select id
-    from public.whatsapp_session_deliveries
-    where session_id = p_session_id
-      and state <> 'delivered'
-      and next_attempt_at <= now()
-      and (lease_expires_at is null or lease_expires_at <= now())
-    order by step
-    for update skip locked
+    select delivery.id
+    from public.whatsapp_session_deliveries as delivery
+    where delivery.session_id = p_session_id
+      and delivery.state <> 'delivered'
+      and delivery.next_attempt_at <= now()
+      and (delivery.lease_expires_at is null or delivery.lease_expires_at <= now())
+      and not exists (
+        select 1
+        from public.whatsapp_session_deliveries as earlier
+        where earlier.session_id = delivery.session_id
+          and earlier.step < delivery.step
+          and earlier.state <> 'delivered'
+      )
+    order by delivery.step
+    for update of delivery skip locked
     limit 1
   )
   update public.whatsapp_session_deliveries as delivery
