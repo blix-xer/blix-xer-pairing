@@ -86,9 +86,9 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "SENDING…";
       }
       if (data.status === "awaiting_delivery") {
-        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. WhatsApp accepted the message; waiting for device-delivery confirmation…";
-        statusElement.textContent = "The Session ID has been submitted to WhatsApp. Keep this page open while delivery is checked.";
-        codeElement.textContent = "VERIFYING…";
+        pairStatusElement.textContent = "WhatsApp connected. Secure sync complete. The service is delivering your messages and will retry automatically if delivery is delayed.";
+        statusElement.textContent = "Please keep this page open while the private delivery queue completes.";
+        codeElement.textContent = "DELIVERING…";
       }
       if (data.status === "delivery_failed") {
         pairStatusElement.textContent = "WhatsApp is connected, but message delivery is not confirmed yet. The service will keep retrying automatically.";
