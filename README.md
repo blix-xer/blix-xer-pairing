@@ -11,9 +11,11 @@ A public, multi-user WhatsApp pairing website built with Express, Baileys, and S
 - Connected to the `main` branch of this repository with automatic deployment enabled.
 - Uses a Supabase PostgreSQL project for persistent session and authentication data.
 - The latest code adds a WhatsApp connection-settling period, visible sync/send/verification states, and acknowledgement-based Session ID delivery.
+- Each of the three handoff messages has a durable Supabase queue record with ordered claiming, persisted WhatsApp message IDs, acknowledgement state, retry attempts, exponential backoff, and an expiring worker lease. A restart resumes unfinished steps from the queue.
+- Delivery remains unconfirmed until every message has a persisted WhatsApp delivery acknowledgement and the final session handoff flag is saved. If WhatsApp accepts a message but its acknowledgement is lost, a retry may duplicate that one message; the queue never marks it delivered without confirmation.
 - The account JID is normalized before sending the Session ID to the user's own chat, avoiding device-suffixed JID routing.
 - Session ID delivery is marked complete only after Baileys reports a direct-message delivery acknowledgement; `sendMessage()` returning by itself is not treated as proof of delivery.
-- The website keeps the sync-complete stage visible during sending and reports delivery as unconfirmed rather than displaying a false connected-success label.
+- The website keeps progress visible while the durable queue retries; it shows success only after all three message acknowledgements and the final handoff state are persisted.
 - Sanitized diagnostics cover connection-state changes, send results, acknowledgement timeouts, and delivery-state persistence.
 - Diagnostic logs deliberately omit phone numbers, pairing codes, Session IDs, access tokens, and WhatsApp credentials.
 
@@ -29,7 +31,7 @@ The service deployment and health check have been confirmed. Successful pairing 
 - Keyed HMAC hashing of phone numbers instead of storing them as plaintext.
 - Session ID delivery to the connected WhatsApp account's own chat, after a short connection-settling period.
 - Live browser progress states for WhatsApp syncing, sending, and delivery verification.
-- Session delivery state is stored only after WhatsApp confirms delivery, avoiding false success when `sendMessage()` merely returns.
+- Each message's delivery state is stored only after WhatsApp confirms delivery, avoiding false success when `sendMessage()` merely returns.
 - Session restoration for saved connected sessions when the server starts.
 - Authenticated, short-lived pairing-status polling.
 - HTTP security headers, request-size limits, and API/pairing rate limits.
@@ -84,7 +86,7 @@ Do not commit `.env`, Supabase secret keys, encryption keys, pairing codes, Sess
 5. The user enters the code in WhatsApp under **Linked devices**.
 6. When WhatsApp connects, the website shows a syncing state while the server allows the connection to settle for five seconds. The Session ID was already generated and stored securely when the pairing request began.
 7. The server privately sends the Session ID to the connected WhatsApp account's own chat.
-8. The server waits up to 45 seconds for Baileys to report a direct-message delivery acknowledgement. Only then is the delivery flag set; a send return without an acknowledgement is reported as unconfirmed.
+8. The server waits up to 45 seconds for Baileys to report a direct-message delivery acknowledgement for each queued message. Only after all three acknowledgements and the final credential/database write succeed is the delivery flag set. Failed or interrupted steps remain in Supabase and are retried with exponential backoff after reconnects or restarts.
 
 The pairing-status endpoint requires a random bearer token associated with the request. The token and request state are held in server memory and are short-lived. The server does not return stored WhatsApp credentials or Signal keys through the website API.
 

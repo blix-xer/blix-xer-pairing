@@ -50,3 +50,74 @@ alter table public.whatsapp_session_keys enable row level security;
 -- Intentionally no policies for anon/authenticated roles.
 -- The server uses a Supabase secret/service-role key and performs authorization itself.
 -- Never expose that key or SESSION_ENCRYPTION_KEY to browser code.
+
+-- Durable, ordered delivery state for the three private pairing handoff messages.
+-- Only the trusted server service_role can access this table or claim queue work.
+create table if not exists public.whatsapp_session_deliveries (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.whatsapp_sessions(id) on delete cascade,
+  step smallint not null check (step between 1 and 3),
+  state text not null default 'pending'
+    check (state in ('pending', 'leased', 'awaiting_ack', 'delivered')),
+  attempts integer not null default 0 check (attempts >= 0),
+  whatsapp_message_id text,
+  next_attempt_at timestamptz not null default now(),
+  lease_owner uuid,
+  lease_expires_at timestamptz,
+  last_error text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  delivered_at timestamptz,
+  unique (session_id, step),
+  check ((lease_owner is null) = (lease_expires_at is null))
+);
+
+create index if not exists whatsapp_session_deliveries_due_idx
+  on public.whatsapp_session_deliveries (session_id, step, next_attempt_at)
+  where state <> 'delivered';
+
+alter table public.whatsapp_session_deliveries enable row level security;
+revoke all on table public.whatsapp_session_deliveries from anon, authenticated;
+grant all on table public.whatsapp_session_deliveries to service_role;
+
+create or replace function public.claim_whatsapp_session_delivery(
+  p_session_id uuid,
+  p_worker_id uuid,
+  p_lease_seconds integer default 90
+)
+returns setof public.whatsapp_session_deliveries
+language sql
+security invoker
+set search_path = public
+as $$
+  with candidate as (
+    select delivery.id
+    from public.whatsapp_session_deliveries as delivery
+    where delivery.session_id = p_session_id
+      and delivery.state <> 'delivered'
+      and delivery.next_attempt_at <= now()
+      and (delivery.lease_expires_at is null or delivery.lease_expires_at <= now())
+      and not exists (
+        select 1
+        from public.whatsapp_session_deliveries as earlier
+        where earlier.session_id = delivery.session_id
+          and earlier.step < delivery.step
+          and earlier.state <> 'delivered'
+      )
+    order by delivery.step
+    for update of delivery skip locked
+    limit 1
+  )
+  update public.whatsapp_session_deliveries as delivery
+  set state = 'leased',
+      attempts = delivery.attempts + 1,
+      lease_owner = p_worker_id,
+      lease_expires_at = now() + make_interval(secs => greatest(15, least(p_lease_seconds, 300))),
+      updated_at = now()
+  from candidate
+  where delivery.id = candidate.id
+  returning delivery.*;
+$$;
+
+revoke all on function public.claim_whatsapp_session_delivery(uuid, uuid, integer) from public, anon, authenticated;
+grant execute on function public.claim_whatsapp_session_delivery(uuid, uuid, integer) to service_role;

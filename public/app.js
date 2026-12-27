@@ -57,7 +57,7 @@ pairForm.addEventListener("submit", async (event) => {
 });
 
 async function pollStatus(requestId, accessToken, signal) {
-  const deadline = Date.now() + 5 * 60 * 1000;
+  const deadline = Date.now() + 60 * 60 * 1000;
 
   while (Date.now() < deadline && !signal.aborted) {
     try {
@@ -86,15 +86,14 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "SENDING…";
       }
       if (data.status === "awaiting_delivery") {
-        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. WhatsApp accepted the message; waiting for device-delivery confirmation…";
-        statusElement.textContent = "The Session ID has been submitted to WhatsApp. Keep this page open while delivery is checked.";
-        codeElement.textContent = "VERIFYING…";
+        pairStatusElement.textContent = "WhatsApp connected. Secure sync complete. The service is delivering your messages and will retry automatically if delivery is delayed.";
+        statusElement.textContent = "Please keep this page open while the private delivery queue completes.";
+        codeElement.textContent = "DELIVERING…";
       }
       if (data.status === "delivery_failed") {
-        pairStatusElement.textContent = "✓ WhatsApp connected. ✓ Secure sync complete. Session ID delivery is NOT confirmed. Do not pair again; contact the service administrator.";
-        statusElement.textContent = "Your WhatsApp session is connected, but the Session ID message was not confirmed as delivered.";
-        codeElement.textContent = "DELIVERY UNCONFIRMED";
-        return;
+        pairStatusElement.textContent = "WhatsApp is connected, but message delivery is not confirmed yet. The service will keep retrying automatically.";
+        statusElement.textContent = "Please keep this page open. Do not generate another pairing code while delivery retries are running.";
+        codeElement.textContent = "RETRYING DELIVERY…";
       }
       if (data.status === "failed" || data.status === "logged_out") {
         pairStatusElement.textContent = "Pairing did not complete. Please request a new code.";
