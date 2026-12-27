@@ -42,7 +42,6 @@ export function createDeliveryAckWaiter(socket) {
           cleanup();
           resolve(false);
         }, timeoutMs);
-        timer.unref?.();
       });
     },
     cancel() {
