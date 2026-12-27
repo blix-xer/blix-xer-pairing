@@ -188,7 +188,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       waiter.cancel();
       const delay = retryDelayMs(delivery.attempts);
       try {
-        await persistDeliveryRetry(delivery, workerId, error?.message || "WhatsApp send failed.");
+        await persistDeliveryRetry(delivery, workerId, "WhatsApp send failed before delivery acknowledgement.");
       } catch {
         console.error("[pairing] Could not persist the send retry; the delivery lease will expire for recovery.");
       }
