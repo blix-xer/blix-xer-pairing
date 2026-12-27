@@ -15,7 +15,7 @@ import {
   claimNextDelivery,
   markDeliveryAwaitingAck,
   markDeliveryComplete,
-  scheduleDeliveryRetry,
+  scheduleDeliveryRetry as persistDeliveryRetry,
   isDeliveryQueueComplete,
   deliveryMessageForStep,
   retryDelayMs
@@ -188,7 +188,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       waiter.cancel();
       const delay = retryDelayMs(delivery.attempts);
       try {
-        await scheduleDeliveryRetry(delivery, workerId, error?.message || "WhatsApp send failed.");
+        await persistDeliveryRetry(delivery, workerId, error?.message || "WhatsApp send failed.");
       } catch {
         console.error("[pairing] Could not persist the send retry; the delivery lease will expire for recovery.");
       }
@@ -211,7 +211,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
     if (!acknowledged) {
       let delay = 95000;
       try {
-        delay = await scheduleDeliveryRetry(
+        delay = await persistDeliveryRetry(
           delivery,
           workerId,
           "WhatsApp delivery acknowledgement was not received before timeout."
