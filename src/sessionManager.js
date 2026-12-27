@@ -81,7 +81,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
     .single();
 
   if (readError || !session) {
-    if (requestState) requestState.status = "delivery_failed";
+    if (requestState) requestState.status = "awaiting_delivery";
     throw new Error("The saved Session ID could not be loaded for delivery.");
   }
 
@@ -493,7 +493,7 @@ export async function startPairing(rawPhone) {
   };
   requests.set(requestId, requestState);
 
-  const requestCleanup = setTimeout(() => requests.delete(requestId), 10 * 60 * 1000);
+  const requestCleanup = setTimeout(() => requests.delete(requestId), 60 * 60 * 1000);
   requestCleanup.unref?.();
 
   const expiry = setTimeout(() => {
