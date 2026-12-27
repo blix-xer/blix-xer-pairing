@@ -100,63 +100,71 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
     ? recipientJid.slice(recipientJid.lastIndexOf("@"))
     : "unknown";
 
-  let sentMessage;
-  const deliveryAck = createDeliveryAckWaiter(socket);
+  const deliveryMessages = [
+    {
+      label: "support notice",
+      text: "Hey user, if you encounter any problems, report it by joining the given link\\n\\nhttps://chat.whatsapp.com/LgfqVRkygU892mQxtCFWVM?s=cl&p=a&iam=2"
+    },
+    {
+      label: "Session ID",
+      text: session.session_code
+    },
+    {
+      label: "support contact",
+      text: "For any assistance, contact: +918075298454"
+    }
+  ];
+
   try {
-    if (requestState) requestState.status = "sending";
-    console.info("[pairing] Sending private Session ID message:", { recipientDomain });
+    for (const item of deliveryMessages) {
+      if (requestState) requestState.status = "sending";
+      const deliveryAck = createDeliveryAckWaiter(socket);
+      let sentMessage;
+      try {
+        console.info(`[pairing] Sending private ${item.label} message:`, { recipientDomain });
+        sentMessage = await socket.sendMessage(recipientJid, { text: item.text });
 
-    sentMessage = await socket.sendMessage(recipientJid, {
-      text: `BLIX-XER SESSION CONNECTED
+        const returnedRemoteJid = sentMessage?.key?.remoteJid;
+        const returnedRemoteDomain = typeof returnedRemoteJid === "string" && returnedRemoteJid.includes("@")
+          ? returnedRemoteJid.slice(returnedRemoteJid.lastIndexOf("@"))
+          : "unknown";
 
-Your Session ID:
-${session.session_code}
+        console.info("[pairing] WhatsApp sendMessage returned:", {
+          label: item.label,
+          recipientDomain,
+          returnedRemoteDomain,
+          messageKeyReturned: Boolean(sentMessage?.key?.id),
+          fromMe: sentMessage?.key?.fromMe === true
+        });
 
-Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
-    });
+        if (!sentMessage?.key?.id) {
+          throw new Error("WhatsApp did not return a message identifier.");
+        }
+      } catch (error) {
+        deliveryAck.cancel();
+        throw error;
+      }
 
-    const returnedRemoteJid = sentMessage?.key?.remoteJid;
-    const returnedRemoteDomain = typeof returnedRemoteJid === "string" && returnedRemoteJid.includes("@")
-      ? returnedRemoteJid.slice(returnedRemoteJid.lastIndexOf("@"))
-      : "unknown";
-
-    console.info("[pairing] WhatsApp sendMessage returned:", {
-      recipientDomain,
-      returnedRemoteDomain,
-      messageKeyReturned: Boolean(sentMessage?.key?.id),
-      fromMe: sentMessage?.key?.fromMe === true
-    });
-
-    if (!sentMessage?.key?.id) {
-      throw new Error("WhatsApp did not return a message identifier.");
+      if (requestState) requestState.status = "awaiting_delivery";
+      console.info(`[pairing] Waiting for ${item.label} delivery acknowledgement.`);
+      const deliveryConfirmed = await deliveryAck.waitFor(sentMessage.key.id, 45000);
+      if (!deliveryConfirmed) {
+        throw new Error(`WhatsApp did not acknowledge delivery of the ${item.label} message.`);
+      }
+      console.info(`[pairing] WhatsApp confirmed delivery of the ${item.label} message.`);
     }
   } catch (error) {
-    deliveryAck.cancel();
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
     }
-    console.error("[pairing] WhatsApp Session ID send failed:", {
+    console.error("[pairing] WhatsApp Session ID delivery sequence failed:", {
       errorName: error?.name || "Error",
+      errorMessage: error?.message || "Unknown error",
       statusCode: error?.output?.statusCode || error?.statusCode || null
     });
     return;
   }
-
-  if (requestState) requestState.status = "awaiting_delivery";
-  console.info("[pairing] WhatsApp accepted the Session ID message; waiting for its delivery acknowledgement.");
-
-  const deliveryConfirmed = await deliveryAck.waitFor(sentMessage.key.id, 45000);
-  if (!deliveryConfirmed) {
-    if (requestState) {
-      requestState.sessionIdDelivered = false;
-      requestState.status = "delivery_failed";
-    }
-    console.warn("[pairing] Session ID delivery was not acknowledged before the verification timeout.");
-    return;
-  }
-
-  console.info("[pairing] WhatsApp confirmed delivery of the Session ID message.");
 
   try {
     // Persist the final credential snapshot before advertising the handoff.
