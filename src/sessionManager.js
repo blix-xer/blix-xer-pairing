@@ -9,6 +9,7 @@ import { createDatabaseAuthState } from "./authStore.js";
 import { getSupabase, isConfigured } from "./database.js";
 import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
 import { normalizePhone } from "./phoneNumber.js";
+import { createDeliveryAckWaiter } from "./deliveryAck.js";
 
 const logger = pino({ level: "silent" });
 const sockets = new Map();
@@ -100,6 +101,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
     : "unknown";
 
   let sentMessage;
+  const deliveryAck = createDeliveryAckWaiter(socket);
   try {
     if (requestState) requestState.status = "sending";
     console.info("[pairing] Sending private Session ID message:", { recipientDomain });
@@ -129,6 +131,7 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
       throw new Error("WhatsApp did not return a message identifier.");
     }
   } catch (error) {
+    deliveryAck.cancel();
     if (requestState) {
       requestState.sessionIdDelivered = false;
       requestState.status = "delivery_failed";
@@ -140,7 +143,20 @@ Keep this ID private. Do not share your WhatsApp credentials or pairing code.`
     return;
   }
 
-  console.info("[pairing] WhatsApp accepted the Session ID message; proceeding without waiting for a delivery receipt.");
+  if (requestState) requestState.status = "awaiting_delivery";
+  console.info("[pairing] WhatsApp accepted the Session ID message; waiting for its delivery acknowledgement.");
+
+  const deliveryConfirmed = await deliveryAck.waitFor(sentMessage.key.id, 45000);
+  if (!deliveryConfirmed) {
+    if (requestState) {
+      requestState.sessionIdDelivered = false;
+      requestState.status = "delivery_failed";
+    }
+    console.warn("[pairing] Session ID delivery was not acknowledged before the verification timeout.");
+    return;
+  }
+
+  console.info("[pairing] WhatsApp confirmed delivery of the Session ID message.");
 
   try {
     // Persist the final credential snapshot before advertising the handoff.
@@ -305,13 +321,17 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
       }
 
       if (statusCode === DisconnectReason.restartRequired) {
-        void saveQueue.finally(() => {
-          setTimeout(() => {
-            if (sockets.get(sessionId) !== socket) return;
-            void launchSocket(sessionId, null, requestState).catch(() => {
-              console.error("WhatsApp session could not complete its required reconnect.");
-            });
-          }, 1200);
+        // Baileys requires a fresh socket after 515. Do not reconnect until the
+        // latest credentials have been durably written; otherwise the next
+        // socket can authenticate with stale pre-pairing credentials and get 401.
+        void flushAuthSaves().then(() => new Promise((resolve) => {
+          setTimeout(resolve, 1200);
+        })).then(() => {
+          if (sockets.get(sessionId) !== socket) return;
+          return launchSocket(sessionId, null, requestState);
+        }).catch(() => {
+          console.error("[pairing] Required WhatsApp reconnect was stopped because the latest credentials could not be persisted.");
+          if (requestState) requestState.status = "failed";
         });
         return;
       }
