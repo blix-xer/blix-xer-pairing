@@ -168,7 +168,13 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       return;
     }
 
-    const waiter = createDeliveryAckWaiter(socket);
+    const waiter = createDeliveryAckWaiter(socket, ({ status, fromMe, failureCodes }) => {
+      console.info("[pairing] WhatsApp delivery status update:", {
+        status,
+        fromMe: fromMe === null ? "omitted" : fromMe,
+        failureCodes
+      });
+    });
     let sentMessage;
     try {
       const messageText = deliveryMessageForStep(delivery.step, session.session_code);
