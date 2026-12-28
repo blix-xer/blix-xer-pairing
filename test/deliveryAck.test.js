@@ -43,6 +43,26 @@ test("accepts the matching delivery acknowledgement when Baileys omits optional 
   assert.equal(socket.ev.listenerCount("messages.update"), 0);
 });
 
+test("reports sanitized status and numeric failure codes for the target message", async () => {
+  const socket = makeSocket();
+  const reports = [];
+  const tracker = createDeliveryAckWaiter(socket, (value) => reports.push(value));
+  const result = tracker.waitFor("target-message", 100);
+
+  socket.ev.emit("messages.update", [
+    { key: { id: "target-message", fromMe: true }, update: { status: 0, messageStubParameters: ["463", "private-text"] } }
+  ]);
+  socket.ev.emit("messages.update", [
+    { key: { id: "target-message" }, update: { status: 3 } }
+  ]);
+
+  assert.equal(await result, true);
+  assert.deepEqual(reports, [
+    { status: 0, fromMe: true, failureCodes: ["463"] },
+    { status: 3, fromMe: null, failureCodes: [] }
+  ]);
+});
+
 test("does not report delivery when the acknowledgement times out", async () => {
   const socket = makeSocket();
   const tracker = createDeliveryAckWaiter(socket);
