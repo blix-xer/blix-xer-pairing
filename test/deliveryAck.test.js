@@ -1,15 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createDeliveryAckWaiter } from "../src/deliveryAck.js";
+import { createDeliveryAckTracker } from "../src/deliveryAck.js";
 
 function makeSocket() {
   return { ev: new EventEmitter() };
 }
 
-test("confirms only a delivery acknowledgement for the outgoing target message", async () => {
+test("confirms only a delivery acknowledgement for the exact outgoing message", async () => {
   const socket = makeSocket();
-  const tracker = createDeliveryAckWaiter(socket);
+  const persisted = [];
+  const tracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async (id) => persisted.push(id)
+  });
   const result = tracker.waitFor("target-message", 100);
 
   socket.ev.emit("messages.update", [
@@ -18,21 +21,24 @@ test("confirms only a delivery acknowledgement for the outgoing target message",
     { key: { id: "target-message", fromMe: true }, update: { status: 2 } }
   ]);
 
-  let settled = false;
-  void result.then(() => { settled = true; });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(settled, false);
+  assert.deepEqual(persisted, []);
 
   socket.ev.emit("messages.update", [
     { key: { id: "target-message", fromMe: true }, update: { status: 3 } }
   ]);
   assert.equal(await result, true);
+  assert.deepEqual(persisted, ["target-message"]);
+  tracker.destroy();
   assert.equal(socket.ev.listenerCount("messages.update"), 0);
 });
 
-test("accepts the matching delivery acknowledgement when Baileys omits optional fromMe", async () => {
+test("accepts matching delivery acknowledgement when Baileys omits optional fromMe", async () => {
   const socket = makeSocket();
-  const tracker = createDeliveryAckWaiter(socket);
+  const persisted = [];
+  const tracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async (id) => persisted.push(id)
+  });
   const result = tracker.waitFor("target-message", 100);
 
   socket.ev.emit("messages.update", [
@@ -40,13 +46,60 @@ test("accepts the matching delivery acknowledgement when Baileys omits optional 
   ]);
 
   assert.equal(await result, true);
-  assert.equal(socket.ev.listenerCount("messages.update"), 0);
+  assert.deepEqual(persisted, ["target-message"]);
+  tracker.destroy();
 });
 
-test("reports sanitized status and numeric failure codes for the target message", async () => {
+test("persists a late acknowledgement after the original wait timed out", async () => {
+  const socket = makeSocket();
+  const persisted = [];
+  const tracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async (id) => persisted.push(id)
+  });
+
+  assert.equal(await tracker.waitFor("late-message", 5), false);
+  socket.ev.emit("messages.update", [
+    { key: { id: "late-message", fromMe: true }, update: { status: 4 } }
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(persisted, ["late-message"]);
+  assert.equal(await tracker.waitFor("late-message", 10), true);
+  tracker.destroy();
+});
+
+test("retries persistence if the first acknowledgement database write fails", async () => {
+  const socket = makeSocket();
+  let attempts = 0;
+  const tracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("temporary database failure");
+    }
+  });
+  const result = tracker.waitFor("retry-message", 100);
+
+  socket.ev.emit("messages.update", [
+    { key: { id: "retry-message", fromMe: true }, update: { status: 3 } }
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 1);
+
+  socket.ev.emit("messages.update", [
+    { key: { id: "retry-message", fromMe: true }, update: { status: 4 } }
+  ]);
+  assert.equal(await result, true);
+  assert.equal(attempts, 2);
+  tracker.destroy();
+});
+
+test("reports sanitized status and numeric failure codes", async () => {
   const socket = makeSocket();
   const reports = [];
-  const tracker = createDeliveryAckWaiter(socket, (value) => reports.push(value));
+  const tracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async () => {},
+    onStatus: (value) => reports.push(value)
+  });
   const result = tracker.waitFor("target-message", 100);
 
   socket.ev.emit("messages.update", [
@@ -61,20 +114,14 @@ test("reports sanitized status and numeric failure codes for the target message"
     { status: 0, fromMe: true, failureCodes: ["463"] },
     { status: 3, fromMe: null, failureCodes: [] }
   ]);
+  tracker.destroy();
 });
 
-test("does not report delivery when the acknowledgement times out", async () => {
+test("destroy removes listener and resolves outstanding waiters safely", async () => {
   const socket = makeSocket();
-  const tracker = createDeliveryAckWaiter(socket);
-  assert.equal(await tracker.waitFor("missing-message", 5), false);
-  assert.equal(socket.ev.listenerCount("messages.update"), 0);
-});
-
-test("can cancel an outstanding acknowledgement wait", async () => {
-  const socket = makeSocket();
-  const tracker = createDeliveryAckWaiter(socket);
-  const result = tracker.waitFor("target-message", 100);
-  tracker.cancel();
+  const tracker = createDeliveryAckTracker(socket);
+  const result = tracker.waitFor("target-message", 1000);
+  tracker.destroy();
   assert.equal(await result, false);
   assert.equal(socket.ev.listenerCount("messages.update"), 0);
 });
