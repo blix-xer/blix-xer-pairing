@@ -61,19 +61,19 @@ function withTimeout(promise, timeoutMs, stage) {
 const deliveryRetryTimers = new Map();
 const deliveryWorkers = new Map();
 
-function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delayMs) {
+function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delayMs) {
   const previous = deliveryRetryTimers.get(sessionId);
   if (previous) clearTimeout(previous);
   const timer = setTimeout(() => {
     deliveryRetryTimers.delete(sessionId);
     if (sockets.get(sessionId) !== socket) return;
-    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
+    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
   }, Math.max(1000, delayMs));
   timer.unref?.();
   deliveryRetryTimers.set(sessionId, timer);
 }
 
-async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves) {
+async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker) {
   const { data: session, error: readError } = await getSupabase()
     .from("whatsapp_sessions")
     .select("session_code, session_id_delivered")
@@ -122,7 +122,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       const complete = await isDeliveryQueueComplete(sessionId);
       if (!complete) {
         if (requestState) requestState.status = "awaiting_delivery";
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 15000);
+        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 15000);
         return;
       }
 
@@ -196,7 +196,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
         retryDelayMs: delay,
         errorName: error?.name || "Error"
       });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delay);
+      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
       return;
     }
 
@@ -230,18 +230,18 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
   }
 }
 
-async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
+async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}, ackTracker) {
   const active = deliveryWorkers.get(sessionId);
   if (active) {
     if (active.socket === socket) return active.promise;
     return active.promise.finally(() => {
       if (sockets.get(sessionId) === socket) {
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
       }
     });
   }
 
-  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves)
+  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker)
     .catch((error) => {
       if (requestState) {
         requestState.sessionIdDelivered = false;
@@ -366,7 +366,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (!deliveryStarted) {
         deliveryStarted = true;
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves).catch(() => {
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker).catch(() => {
           if (requestState) requestState.status = "awaiting_delivery";
           console.error("[pairing] Session handoff could not safely complete because authentication was not fully saved.");
         });
