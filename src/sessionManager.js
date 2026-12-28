@@ -374,6 +374,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     }
 
     if (connection === "close") {
+      ackTracker.destroy();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.warn("[pairing] WhatsApp connection closed:", {
         statusCode: statusCode || null,
