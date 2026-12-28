@@ -103,6 +103,10 @@ as $$
         where earlier.session_id = delivery.session_id
           and earlier.step < delivery.step
           and earlier.state <> 'delivered'
+          and (
+            earlier.state = 'leased'
+            or (earlier.state = 'pending' and earlier.next_attempt_at <= now())
+          )
       )
     order by delivery.step
     for update of delivery skip locked
