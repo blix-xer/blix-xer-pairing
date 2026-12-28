@@ -70,7 +70,17 @@ export async function markDeliveryCompleteByMessageId(messageId) {
     .select("id")
     .maybeSingle();
   if (error) throw new Error("Could not persist the late WhatsApp delivery acknowledgement.");
-  return Boolean(data);
+  if (data) return true;
+
+  const { data: existing, error: lookupError } = await getSupabase()
+    .from("whatsapp_session_deliveries")
+    .select("state")
+    .eq("whatsapp_message_id", messageId)
+    .maybeSingle();
+  if (lookupError || existing?.state !== "delivered") {
+    throw new Error("The WhatsApp acknowledgement did not match a persisted delivery record.");
+  }
+  return true;
 }
 
 export async function markDeliveryComplete(delivery, workerId) {
