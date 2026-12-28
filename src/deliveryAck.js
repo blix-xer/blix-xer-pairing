@@ -8,7 +8,7 @@ export function createDeliveryAckTracker(socket, { onAcknowledged, onStatus = ()
     if (!Number.isFinite(status)) return;
     const rawCodes = item?.update?.messageStubParameters;
     const failureCodes = Array.isArray(rawCodes)
-      ? rawCodes.filter((value) => /^\\d{1,6}$/.test(String(value))).map(String)
+      ? rawCodes.filter((value) => /^[0-9]{1,6}$/.test(String(value))).map(String)
       : [];
     onStatus({
       status,
