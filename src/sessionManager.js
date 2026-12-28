@@ -222,7 +222,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
         step: delivery.step,
         retryDelayMs: delay
       });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delay);
+      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
       return;
     }
 
@@ -252,7 +252,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
         statusCode: error?.output?.statusCode || error?.statusCode || null
       });
       if (sockets.get(sessionId) === socket) {
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 30000);
+        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 30000);
       }
     })
     .finally(() => {
