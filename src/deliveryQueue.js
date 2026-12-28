@@ -52,6 +52,27 @@ export async function markDeliveryAwaitingAck(delivery, workerId, messageId) {
   }, "Could not persist the WhatsApp message acknowledgement state.");
 }
 
+
+export async function markDeliveryCompleteByMessageId(messageId) {
+  if (!messageId) return false;
+  const { data, error } = await getSupabase()
+    .from("whatsapp_session_deliveries")
+    .update({
+      state: "delivered",
+      delivered_at: new Date().toISOString(),
+      lease_owner: null,
+      lease_expires_at: null,
+      last_error: null,
+      updated_at: new Date().toISOString()
+    })
+    .eq("whatsapp_message_id", messageId)
+    .neq("state", "delivered")
+    .select("id")
+    .maybeSingle();
+  if (error) throw new Error("Could not persist the late WhatsApp delivery acknowledgement.");
+  return Boolean(data);
+}
+
 export async function markDeliveryComplete(delivery, workerId) {
   await updateClaimedDelivery(delivery, workerId, {
     state: "delivered",
