@@ -15,7 +15,9 @@ export function createDeliveryAckWaiter(socket) {
     for (const item of updates) {
       const messageId = item?.key?.id;
       const status = Number(item?.update?.status);
-      if (!messageId || item?.key?.fromMe !== true || !Number.isFinite(status) || status < 3) continue;
+      // Baileys models WAMessageKey.fromMe as optional. Match the unique
+      // outgoing message ID and reject only an explicitly incoming key.
+      if (!messageId || item?.key?.fromMe === false || !Number.isFinite(status) || status < 3) continue;
       observed.set(messageId, status);
       if (messageId === targetMessageId && !settled) {
         settled = true;

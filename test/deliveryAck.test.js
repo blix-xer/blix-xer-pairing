@@ -30,6 +30,19 @@ test("confirms only a delivery acknowledgement for the outgoing target message",
   assert.equal(socket.ev.listenerCount("messages.update"), 0);
 });
 
+test("accepts the matching delivery acknowledgement when Baileys omits optional fromMe", async () => {
+  const socket = makeSocket();
+  const tracker = createDeliveryAckWaiter(socket);
+  const result = tracker.waitFor("target-message", 100);
+
+  socket.ev.emit("messages.update", [
+    { key: { id: "target-message" }, update: { status: 3 } }
+  ]);
+
+  assert.equal(await result, true);
+  assert.equal(socket.ev.listenerCount("messages.update"), 0);
+});
+
 test("does not report delivery when the acknowledgement times out", async () => {
   const socket = makeSocket();
   const tracker = createDeliveryAckWaiter(socket);
