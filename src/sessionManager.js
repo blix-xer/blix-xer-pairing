@@ -9,12 +9,12 @@ import { createDatabaseAuthState } from "./authStore.js";
 import { getSupabase, isConfigured } from "./database.js";
 import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
 import { normalizePhone } from "./phoneNumber.js";
-import { createDeliveryAckWaiter } from "./deliveryAck.js";
+import { createDeliveryAckTracker } from "./deliveryAck.js";
 import {
   ensureDeliveryQueue,
   claimNextDelivery,
   markDeliveryAwaitingAck,
-  markDeliveryComplete,
+  markDeliveryCompleteByMessageId,
   scheduleDeliveryRetry as persistDeliveryRetry,
   isDeliveryQueueComplete,
   deliveryMessageForStep,
@@ -61,19 +61,19 @@ function withTimeout(promise, timeoutMs, stage) {
 const deliveryRetryTimers = new Map();
 const deliveryWorkers = new Map();
 
-function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delayMs) {
+function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delayMs) {
   const previous = deliveryRetryTimers.get(sessionId);
   if (previous) clearTimeout(previous);
   const timer = setTimeout(() => {
     deliveryRetryTimers.delete(sessionId);
     if (sockets.get(sessionId) !== socket) return;
-    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
+    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
   }, Math.max(1000, delayMs));
   timer.unref?.();
   deliveryRetryTimers.set(sessionId, timer);
 }
 
-async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves) {
+async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker) {
   const { data: session, error: readError } = await getSupabase()
     .from("whatsapp_sessions")
     .select("session_code, session_id_delivered")
@@ -122,7 +122,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       const complete = await isDeliveryQueueComplete(sessionId);
       if (!complete) {
         if (requestState) requestState.status = "awaiting_delivery";
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 15000);
+        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 15000);
         return;
       }
 
@@ -168,13 +168,6 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       return;
     }
 
-    const waiter = createDeliveryAckWaiter(socket, ({ status, fromMe, failureCodes }) => {
-      console.info("[pairing] WhatsApp delivery status update:", {
-        status,
-        fromMe: fromMe === null ? "omitted" : fromMe,
-        failureCodes
-      });
-    });
     let sentMessage;
     try {
       const messageText = deliveryMessageForStep(delivery.step, session.session_code);
@@ -191,7 +184,6 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
 
       await markDeliveryAwaitingAck(delivery, workerId, sentMessage.key.id);
     } catch (error) {
-      waiter.cancel();
       const delay = retryDelayMs(delivery.attempts);
       try {
         await persistDeliveryRetry(delivery, workerId, "WhatsApp send failed before delivery acknowledgement.");
@@ -204,7 +196,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
         retryDelayMs: delay,
         errorName: error?.name || "Error"
       });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delay);
+      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
       return;
     }
 
@@ -212,7 +204,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
     console.info("[pairing] Waiting for queued message delivery acknowledgement:", {
       step: delivery.step
     });
-    const acknowledged = await waiter.waitFor(sentMessage.key.id, 45000);
+    const acknowledged = await ackTracker.waitFor(sentMessage.key.id, 45000);
 
     if (!acknowledged) {
       let delay = 95000;
@@ -230,34 +222,26 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
         step: delivery.step,
         retryDelayMs: delay
       });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delay);
+      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
       return;
     }
 
-    try {
-      await markDeliveryComplete(delivery, workerId);
-      console.info("[pairing] Delivery acknowledgement persisted:", { step: delivery.step });
-    } catch (error) {
-      if (requestState) requestState.status = "awaiting_delivery";
-      console.error("[pairing] WhatsApp acknowledged the message, but its queue state could not be saved. Recovery will retry after the lease expires.");
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 95000);
-      return;
-    }
+    console.info("[pairing] Delivery acknowledgement confirmed and saved:", { step: delivery.step });
   }
 }
 
-async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
+async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}, ackTracker) {
   const active = deliveryWorkers.get(sessionId);
   if (active) {
     if (active.socket === socket) return active.promise;
     return active.promise.finally(() => {
       if (sockets.get(sessionId) === socket) {
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
       }
     });
   }
 
-  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves)
+  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker)
     .catch((error) => {
       if (requestState) {
         requestState.sessionIdDelivered = false;
@@ -268,7 +252,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
         statusCode: error?.output?.statusCode || error?.statusCode || null
       });
       if (sockets.get(sessionId) === socket) {
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 30000);
+        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 30000);
       }
     })
     .finally(() => {
@@ -300,6 +284,19 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   const auth = await createDatabaseAuthState(sessionId);
   const socket = makeWASocket(makeSocketOptions(auth));
   sockets.set(sessionId, socket);
+  const ackTracker = createDeliveryAckTracker(socket, {
+    onAcknowledged: async (messageId) => {
+      const persisted = await markDeliveryCompleteByMessageId(messageId);
+      if (persisted) console.info("[pairing] Delivery acknowledgement persisted by WhatsApp message ID.");
+    },
+    onStatus: ({ status, fromMe, failureCodes }) => {
+      console.info("[pairing] WhatsApp delivery status update:", {
+        status,
+        fromMe: fromMe === null ? "omitted" : fromMe,
+        failureCodes
+      });
+    }
+  });
 
   let pairingRequested = false;
   let deliveryStarted = false;
@@ -369,7 +366,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (!deliveryStarted) {
         deliveryStarted = true;
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves).catch(() => {
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker).catch(() => {
           if (requestState) requestState.status = "awaiting_delivery";
           console.error("[pairing] Session handoff could not safely complete because authentication was not fully saved.");
         });
@@ -377,6 +374,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     }
 
     if (connection === "close") {
+      ackTracker.destroy();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.warn("[pairing] WhatsApp connection closed:", {
         statusCode: statusCode || null,

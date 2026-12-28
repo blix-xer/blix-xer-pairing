@@ -46,20 +46,25 @@ async function updateClaimedDelivery(delivery, workerId, changes, failureMessage
 }
 
 export async function markDeliveryAwaitingAck(delivery, workerId, messageId) {
-  await updateClaimedDelivery(delivery, workerId, {
-    state: "awaiting_ack",
-    whatsapp_message_id: messageId
-  }, "Could not persist the WhatsApp message acknowledgement state.");
+  const { data, error } = await getSupabase().rpc("record_whatsapp_session_delivery_message", {
+    p_delivery_id: delivery.id,
+    p_worker_id: workerId,
+    p_message_id: messageId
+  });
+  if (error || data !== true) {
+    throw new Error("Could not persist the WhatsApp message acknowledgement state.");
+  }
 }
 
-export async function markDeliveryComplete(delivery, workerId) {
-  await updateClaimedDelivery(delivery, workerId, {
-    state: "delivered",
-    delivered_at: new Date().toISOString(),
-    lease_owner: null,
-    lease_expires_at: null,
-    last_error: null
-  }, "Could not persist the confirmed WhatsApp message delivery.");
+export async function markDeliveryCompleteByMessageId(messageId) {
+  if (!messageId) return false;
+  const { data, error } = await getSupabase().rpc("mark_whatsapp_session_delivery_ack", {
+    p_message_id: messageId
+  });
+  if (error || data !== true) {
+    throw new Error("Could not persist the late WhatsApp delivery acknowledgement.");
+  }
+  return true;
 }
 
 export async function scheduleDeliveryRetry(delivery, workerId, reason) {
