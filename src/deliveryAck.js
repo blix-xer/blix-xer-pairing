@@ -17,19 +17,18 @@ export function createDeliveryAckTracker(socket, { onAcknowledged, onStatus = ()
     });
   };
 
-  const acknowledge = async (messageId, item) => {
+  const acknowledge = async (messageId) => {
     const entry = tracked.get(messageId);
     if (!entry || entry.persisting || entry.persisted || destroyed) return;
     entry.persisting = true;
     try {
       await onAcknowledged?.(messageId);
       entry.persisted = true;
+      if (entry.timer) clearTimeout(entry.timer);
       entry.resolve?.(true);
     } catch (error) {
       entry.persisting = false;
       entry.lastError = error;
-      // Keep the message registered: a repeated status update or track call
-      // can retry the idempotent database update.
     }
   };
 
@@ -43,9 +42,8 @@ export function createDeliveryAckTracker(socket, { onAcknowledged, onStatus = ()
       if (!previous || status > previous.status) observed.set(messageId, { status, fromMe, item });
       if (!tracked.has(messageId)) continue;
       reportStatus(item);
-      // Match the exact outgoing WhatsApp message ID. Baileys may omit fromMe.
       if (fromMe === false || status < 3) continue;
-      void acknowledge(messageId, item);
+      void acknowledge(messageId);
     }
     while (observed.size > 1000) observed.delete(observed.keys().next().value);
   };
@@ -57,30 +55,38 @@ export function createDeliveryAckTracker(socket, { onAcknowledged, onStatus = ()
       if (destroyed) return Promise.resolve(false);
       let entry = tracked.get(messageId);
       if (!entry) {
-        entry = { resolve: null, persisted: false, persisting: false, lastError: null };
+        entry = { resolve: null, timer: null, persisted: false, persisting: false, lastError: null };
         tracked.set(messageId, entry);
       }
       if (entry.persisted) return Promise.resolve(true);
 
-      const previous = observed.get(messageId);
-      if (previous && previous.status >= 3 && previous.fromMe !== false) {
-        reportStatus(previous.item);
-        void acknowledge(messageId, previous.item);
-      }
-
       return new Promise((resolve) => {
         entry.resolve = resolve;
-        const timer = setTimeout(() => {
+        if (entry.persisted) {
+          resolve(true);
+          return;
+        }
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
           if (!entry.persisted) resolve(false);
-          // Intentionally retain the message ID registration after timeout.
-          // A late WhatsApp delivery/read acknowledgement must still be saved.
         }, timeoutMs);
-        timer.unref?.();
+        entry.timer.unref?.();
+
+        const previous = observed.get(messageId);
+        if (previous && previous.status >= 3 && previous.fromMe !== false) {
+          reportStatus(previous.item);
+          void acknowledge(messageId);
+        }
       });
     },
     destroy() {
       destroyed = true;
       socket.ev.off("messages.update", onMessagesUpdate);
+      for (const entry of tracked.values()) {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (!entry.persisted) entry.resolve?.(false);
+      }
       tracked.clear();
       observed.clear();
     }
