@@ -1,12 +1,13 @@
 import "dotenv/config";
 import express from "express";
 import helmet from "helmet";
-import { rateLimit } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPairing, getPairingStatus, markSessionLoggedOut, restoreSessions } from "./sessionManager.js";
 import { isConfigured } from "./database.js";
 import { normalizePhone } from "./phoneNumber.js";
+import { hashPhoneNumber } from "./security.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -34,7 +35,9 @@ app.use(express.json({ limit: "8kb" }));
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 30,
+  // A moderate IP-wide safety ceiling; do not let a carrier/NAT address
+  // shared by many legitimate users exhaust the two-attempt pairing quota.
+  limit: 300,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Too many requests. Please try again later." }
@@ -42,10 +45,23 @@ const apiLimiter = rateLimit({
 
 const pairingLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 2,
+  limit: 5,
+  // Mobile carriers may place many unrelated Indian users behind one public
+  // IP. Apply the stricter pairing quota to the normalized phone number,
+  // hashed before it is used as a rate-limit key.
+  keyGenerator: request => {
+    try {
+      const phone = normalizePhone(
+        typeof request.body?.phone === "string" ? request.body.phone : ""
+      );
+      return "phone:" + hashPhoneNumber(phone);
+    } catch {
+      return ipKeyGenerator(request.ip);
+    }
+  },
   standardHeaders: "draft-8",
   legacyHeaders: false,
-  message: { error: "Pairing limit reached. Please wait before trying again." }
+  message: { error: "Pairing limit reached for this number. Please wait before trying again." }
 });
 
 app.get("/api/health", (_request, response) => {
