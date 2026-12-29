@@ -548,28 +548,20 @@ export async function markSessionLoggedOut(sessionCode) {
     return false;
   }
 
-  const supabase = getSupabase();
-  const { data: session, error: lookupError } = await supabase
+  // A confirmed logout is a full revocation, not just a status change.
+  // whatsapp_session_keys and delivery rows use ON DELETE CASCADE, so deleting
+  // the parent row also removes the encrypted Signal keys and handoff records.
+  const { data: deleted, error } = await getSupabase()
     .from("whatsapp_sessions")
-    .select("id, status")
+    .delete()
     .eq("session_code", sessionCode)
-    .eq("session_id_delivered", true)
-    .maybeSingle();
-
-  if (lookupError) throw new Error("Could not verify the WhatsApp session logout.");
-  if (!session || !["connected", "logged_out"].includes(session.status)) return false;
-  if (session.status === "logged_out") return true;
-
-  const { data: updated, error: updateError } = await supabase
-    .from("whatsapp_sessions")
-    .update({ status: "logged_out", updated_at: new Date().toISOString() })
-    .eq("id", session.id)
     .eq("status", "connected")
+    .eq("session_id_delivered", true)
     .select("id")
     .maybeSingle();
 
-  if (updateError) throw new Error("Could not record the WhatsApp session logout.");
-  return Boolean(updated);
+  if (error) throw new Error("Could not permanently delete the logged-out WhatsApp session.");
+  return Boolean(deleted);
 }
 
 export async function restoreSessions() {
