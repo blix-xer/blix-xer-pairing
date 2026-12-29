@@ -11,12 +11,12 @@ A public, multi-user WhatsApp pairing website built with Express, Baileys, and S
 - Connected to the `main` branch of this repository with automatic deployment enabled.
 - Uses a Supabase PostgreSQL project for persistent session and authentication data.
 - The latest code adds a WhatsApp connection-settling period, visible sync/send states, and at-most-once Session ID delivery.
-- Each of the two handoff messages has a durable Supabase queue record with ordered claiming, persisted WhatsApp message IDs, acknowledgement state, retry attempts, exponential backoff, and an expiring worker lease. A restart resumes unfinished steps from the queue.
+- Each of the two handoff messages has a durable Supabase queue record with ordered claiming, a pre-send reservation, and a persisted WhatsApp message ID. A reserved or accepted send is never automatically repeated, including after a restart.
 - Each account receives at most one group-link message and one Session ID message. The database reserves each send before contacting WhatsApp, records the returned message ID, and never automatically retries an uncertain send. This strict at-most-once policy prevents duplicate spam; if a send fails or the process stops mid-send, that message may require manual follow-up.
 - The account JID is normalized before sending the Session ID to the user's own chat, avoiding device-suffixed JID routing.
 - Session ID handoff is marked complete after `sendMessage()` returns a WhatsApp message ID and that one-time submission is persisted. This confirms WhatsApp accepted the submission, not that the recipient opened or read it.
 - The website keeps progress visible during pairing and shows success only after both one-time message submissions and the final handoff state are persisted.
-- Sanitized diagnostics cover connection-state changes, send results, acknowledgement timeouts, and delivery-state persistence.
+- Sanitized diagnostics cover connection-state changes, one-time send results, and delivery-state persistence.
 - Diagnostic logs deliberately omit phone numbers, pairing codes, Session IDs, access tokens, and WhatsApp credentials.
 
 The service deployment and health check have been confirmed. Successful pairing with a real WhatsApp account should be treated as **not yet verified** until an end-to-end pairing attempt completes successfully.
@@ -30,7 +30,7 @@ The service deployment and health check have been confirmed. Successful pairing 
 - AES-256-GCM authenticated encryption with per-record context.
 - Keyed HMAC hashing of phone numbers instead of storing them as plaintext.
 - Session ID delivery to the connected WhatsApp account's own chat, after a short connection-settling period.
-- Live browser progress states for WhatsApp syncing, sending, and delivery verification.
+- Live browser progress states for WhatsApp syncing and one-time message submission.
 - Each message's one-time submission state is persisted before and after `sendMessage()`; uncertain sends are never retried.
 - Session restoration for saved connected sessions when the server starts.
 - Authenticated, short-lived pairing-status polling.
@@ -85,7 +85,7 @@ Do not commit `.env`, Supabase secret keys, encryption keys, pairing codes, Sess
 4. The pairing code is returned only to the browser that initiated that request.
 5. The user enters the code in WhatsApp under **Linked devices**.
 6. When WhatsApp connects, the website shows a syncing state while the server allows the connection to settle for five seconds. The Session ID was already generated and stored securely when the pairing request began.
-7. The server privately sends the Session ID to the connected WhatsApp account's own chat.
+7. The server sends the group-link message once, followed by the Session ID once, to the connected WhatsApp account's own chat.
 8. The server records each one-time WhatsApp submission and does not resend it if an acknowledgement is delayed or missing. Only after both message submissions and the final credential/database write succeed is the delivery flag set. Failed or interrupted sends remain recorded in Supabase and are not automatically repeated.
 
 The pairing-status endpoint requires a random bearer token associated with the request. The token and request state are held in server memory and are short-lived. The server does not return stored WhatsApp credentials or Signal keys through the website API.
@@ -145,7 +145,7 @@ The current session manager assumes a **single active application instance**. Do
 - **Pairing code not generated:** Check the Render application logs for the sanitized `[pairing]` diagnostics. Do not share pairing codes or secrets in logs or screenshots.
 - **WhatsApp says it could not link the device:** Check the connection-state and sanitized close-status diagnostics around the attempt. A live web deployment alone does not establish that WhatsApp pairing succeeded.
 - **Health endpoint reports `pairingConfigured: false`:** Verify that all required server-side environment variables are set in the hosting dashboard. Never paste their values into an issue or chat.
-- **Session ID not received:** Keep the pairing page open during syncing and delivery verification. Check the sanitized logs for the send result and WhatsApp delivery acknowledgement. A successful `sendMessage()` return alone is not proof of delivery. Do not post the Session ID publicly.
+- **Session ID not received:** Keep the pairing page open during syncing and one-time message submission. Check the sanitized logs for the WhatsApp send result. The site reports when WhatsApp accepts the message submission; it cannot confirm that the recipient opened or read it. Do not post the Session ID publicly.
 
 ## Project checks
 

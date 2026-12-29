@@ -92,8 +92,8 @@ async function pollStatus(requestId, accessToken, signal) {
       }
       if (data.status === "delivery_failed") {
         pairStatusElement.textContent = "WhatsApp connected, but a one-time message could not be confirmed. Automatic resend is disabled to prevent duplicate messages.";
-        statusElement.textContent = "Please keep this page open. Do not generate another pairing code while delivery retries are running.";
-        codeElement.textContent = "RETRYING DELIVERY…";
+        statusElement.textContent = "Do not request another pairing code. Automatic resend is disabled to prevent duplicate messages.";
+        codeElement.textContent = "DELIVERY ISSUE";
       }
       if (data.status === "failed" || data.status === "logged_out") {
         pairStatusElement.textContent = "Pairing did not complete. Please request a new code.";
