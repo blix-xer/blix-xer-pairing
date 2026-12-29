@@ -71,7 +71,7 @@ export function createDeliveryAckTracker(socket, { onAcknowledged, onStatus = ()
           entry.timer = null;
           if (!entry.persisted) resolve(false);
         }, timeoutMs);
-        entry.timer.unref?.();
+        // Keep the test/process alive while an awaited acknowledgement is pending.
 
         const previous = observed.get(messageId);
         if (previous && previous.status >= 3 && previous.fromMe !== false) {
