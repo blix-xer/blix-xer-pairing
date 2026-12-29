@@ -1,13 +1,12 @@
 import { getSupabase } from "./database.js";
 
-export const DELIVERY_STEPS = Object.freeze([1, 2, 3]);
+export const DELIVERY_STEPS = Object.freeze([1, 2]);
 
 export function deliveryMessageForStep(step, sessionCode) {
   if (step === 1) {
     return "Hey user, if you encounter any problems, report it by joining the given link\n\nhttps://chat.whatsapp.com/LgfqVRkygU892mQxtCFWVM?s=cl&p=a&iam=2";
   }
   if (step === 2) return sessionCode;
-  if (step === 3) return "For any assistance, contact: +918075298454";
   throw new Error("Unknown Session ID delivery step.");
 }
 
@@ -45,14 +44,35 @@ async function updateClaimedDelivery(delivery, workerId, changes, failureMessage
   if (error || !data) throw new Error(failureMessage);
 }
 
-export async function markDeliveryAwaitingAck(delivery, workerId, messageId) {
+export async function markDeliverySending(delivery, workerId) {
+  const { data, error } = await getSupabase().rpc("begin_whatsapp_session_delivery_send", {
+    p_delivery_id: delivery.id,
+    p_worker_id: workerId
+  });
+  if (error || data !== true) {
+    throw new Error("Could not reserve the one-time WhatsApp message send.");
+  }
+}
+
+export async function markDeliveryAccepted(delivery, workerId, messageId) {
   const { data, error } = await getSupabase().rpc("record_whatsapp_session_delivery_message", {
     p_delivery_id: delivery.id,
     p_worker_id: workerId,
     p_message_id: messageId
   });
   if (error || data !== true) {
-    throw new Error("Could not persist the WhatsApp message acknowledgement state.");
+    throw new Error("Could not persist the one-time WhatsApp message submission.");
+  }
+}
+
+export async function markDeliveryFailed(delivery, workerId, reason) {
+  const { data, error } = await getSupabase().rpc("fail_whatsapp_session_delivery", {
+    p_delivery_id: delivery.id,
+    p_worker_id: workerId,
+    p_reason: String(reason || "One-time send failed.").slice(0, 300)
+  });
+  if (error || data !== true) {
+    throw new Error("Could not persist the one-time WhatsApp delivery failure.");
   }
 }
 
@@ -85,7 +105,19 @@ export async function isDeliveryQueueComplete(sessionId) {
     .select("step,state")
     .eq("session_id", sessionId);
   if (error) throw new Error("Could not verify the Session ID delivery queue.");
+  const terminal = new Set(["accepted", "delivered", "failed"]);
   return DELIVERY_STEPS.every((step) =>
-    (data || []).some((row) => row.step === step && row.state === "delivered")
+    (data || []).some((row) => row.step === step && terminal.has(row.state))
   );
+}
+
+export async function isSessionCodeAccepted(sessionId) {
+  const { data, error } = await getSupabase()
+    .from("whatsapp_session_deliveries")
+    .select("state")
+    .eq("session_id", sessionId)
+    .eq("step", 2)
+    .maybeSingle();
+  if (error) throw new Error("Could not verify Session ID submission.");
+  return ["accepted", "delivered"].includes(data?.state);
 }

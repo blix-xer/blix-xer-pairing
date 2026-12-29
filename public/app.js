@@ -70,7 +70,7 @@ async function pollStatus(requestId, accessToken, signal) {
       const data = await response.json();
 
       if (data.status === "connected" && data.sessionIdDelivered) {
-        pairStatusElement.textContent = "Connected! Your Session ID has been sent privately to your WhatsApp chat.";
+        pairStatusElement.textContent = "Connected! WhatsApp accepted your Session ID for delivery to your own chat.";
         statusElement.textContent = "WhatsApp pairing completed successfully.";
         codeElement.textContent = "CONNECTED";
         return;
@@ -86,12 +86,12 @@ async function pollStatus(requestId, accessToken, signal) {
         codeElement.textContent = "SENDING…";
       }
       if (data.status === "awaiting_delivery") {
-        pairStatusElement.textContent = "WhatsApp connected. Secure sync complete. The service is delivering your messages and will retry automatically if delivery is delayed.";
-        statusElement.textContent = "Please keep this page open while the private delivery queue completes.";
+        pairStatusElement.textContent = "WhatsApp connected. Secure sync complete. The service is submitting your two one-time messages without repeating them.";
+        statusElement.textContent = "Please keep this page open until the two one-time messages are submitted.";
         codeElement.textContent = "DELIVERING…";
       }
       if (data.status === "delivery_failed") {
-        pairStatusElement.textContent = "WhatsApp is connected, but message delivery is not confirmed yet. The service will keep retrying automatically.";
+        pairStatusElement.textContent = "WhatsApp connected, but a one-time message could not be confirmed. Automatic resend is disabled to prevent duplicate messages.";
         statusElement.textContent = "Please keep this page open. Do not generate another pairing code while delivery retries are running.";
         codeElement.textContent = "RETRYING DELIVERY…";
       }

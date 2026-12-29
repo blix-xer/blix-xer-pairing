@@ -9,16 +9,16 @@ import { createDatabaseAuthState } from "./authStore.js";
 import { getSupabase, isConfigured } from "./database.js";
 import { encryptText, hashPhoneNumber, constantTimeTokenMatch } from "./security.js";
 import { normalizePhone } from "./phoneNumber.js";
-import { createDeliveryAckTracker } from "./deliveryAck.js";
 import {
   ensureDeliveryQueue,
   claimNextDelivery,
-  markDeliveryAwaitingAck,
-  markDeliveryCompleteByMessageId,
+  markDeliverySending,
+  markDeliveryAccepted,
+  markDeliveryFailed,
   scheduleDeliveryRetry as persistDeliveryRetry,
   isDeliveryQueueComplete,
-  deliveryMessageForStep,
-  retryDelayMs
+  isSessionCodeAccepted,
+  deliveryMessageForStep
 } from "./deliveryQueue.js";
 
 const logger = pino({ level: "silent" });
@@ -61,19 +61,19 @@ function withTimeout(promise, timeoutMs, stage) {
 const deliveryRetryTimers = new Map();
 const deliveryWorkers = new Map();
 
-function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delayMs) {
+function scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, delayMs) {
   const previous = deliveryRetryTimers.get(sessionId);
   if (previous) clearTimeout(previous);
   const timer = setTimeout(() => {
     deliveryRetryTimers.delete(sessionId);
     if (sockets.get(sessionId) !== socket) return;
-    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
+    void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
   }, Math.max(1000, delayMs));
   timer.unref?.();
   deliveryRetryTimers.set(sessionId, timer);
 }
 
-async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker) {
+async function runSessionDelivery(sessionId, socket, requestState, flushAuthSaves) {
   const { data: session, error: readError } = await getSupabase()
     .from("whatsapp_sessions")
     .select("session_code, session_id_delivered")
@@ -81,7 +81,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
     .single();
 
   if (readError || !session) {
-    if (requestState) requestState.status = "awaiting_delivery";
+    if (requestState) requestState.status = "delivery_failed";
     throw new Error("The saved Session ID could not be loaded for delivery.");
   }
 
@@ -99,12 +99,12 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
   }
 
   if (!socket.user?.id) {
-    if (requestState) requestState.status = "awaiting_delivery";
+    if (requestState) requestState.status = "delivery_failed";
     throw new Error("WhatsApp socket has no connected account JID.");
   }
 
   if (requestState) requestState.status = "syncing";
-  console.info("[pairing] Waiting for WhatsApp connection to settle before Session ID delivery.");
+  console.info("[pairing] Waiting for WhatsApp connection to settle before one-time Session ID delivery.");
   await new Promise((resolve) => setTimeout(resolve, 5000));
   if (sockets.get(sessionId) !== socket) return;
 
@@ -121,12 +121,23 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
     if (!delivery) {
       const complete = await isDeliveryQueueComplete(sessionId);
       if (!complete) {
-        if (requestState) requestState.status = "awaiting_delivery";
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 15000);
+        if (requestState) requestState.status = "delivery_failed";
+        console.error("[pairing] One-time delivery is blocked by an unfinished send reservation. Automatic resend is disabled to prevent duplicates.");
         return;
       }
 
-      console.info("[pairing] All three delivery messages are acknowledged. Saving final credentials.");
+      const sessionCodeAccepted = await isSessionCodeAccepted(sessionId);
+      if (!sessionCodeAccepted) {
+        if (requestState) requestState.status = "delivery_failed";
+        console.error("[pairing] The Session ID was not accepted by WhatsApp. No automatic resend will be attempted.");
+        await flushAuthSaves().catch(() => {});
+        if (sockets.get(sessionId) === socket) {
+          sockets.delete(sessionId);
+          try { socket.end(undefined); } catch {}
+        }
+        return;
+      }
+
       await withTimeout(flushAuthSaves(), 30000, "Credential persistence");
 
       const { data: updatedSession, error: updateError } = await withTimeout(
@@ -160,7 +171,7 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
         requestState.sessionIdDelivered = true;
         requestState.status = "connected";
       }
-      console.info("[pairing] Session ID handoff recorded successfully in Supabase.");
+      console.info("[pairing] Session ID accepted by WhatsApp and one-time handoff saved.");
       if (sockets.get(sessionId) === socket) {
         sockets.delete(sessionId);
         try { socket.end(undefined); } catch {}
@@ -168,80 +179,64 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
       return;
     }
 
-    let sentMessage;
+    let sendReserved = false;
     try {
+      await markDeliverySending(delivery, workerId);
+      sendReserved = true;
+
       const messageText = deliveryMessageForStep(delivery.step, session.session_code);
       if (requestState) requestState.status = "sending";
-      console.info("[pairing] Sending queued private delivery message:", {
+      console.info("[pairing] Sending one-time private handoff message:", {
         step: delivery.step,
-        attempt: delivery.attempts,
         recipientDomain
       });
-      sentMessage = await socket.sendMessage(recipientJid, { text: messageText });
+
+      const sentMessage = await socket.sendMessage(recipientJid, { text: messageText });
       if (!sentMessage?.key?.id) {
         throw new Error("WhatsApp did not return a message identifier.");
       }
 
-      await markDeliveryAwaitingAck(delivery, workerId, sentMessage.key.id);
-    } catch (error) {
-      const delay = retryDelayMs(delivery.attempts);
-      try {
-        await persistDeliveryRetry(delivery, workerId, "WhatsApp send failed before delivery acknowledgement.");
-      } catch {
-        console.error("[pairing] Could not persist the send retry; the delivery lease will expire for recovery.");
-      }
-      if (requestState) requestState.status = "awaiting_delivery";
-      console.warn("[pairing] Queued message send failed; it will be retried.", {
-        step: delivery.step,
-        retryDelayMs: delay,
-        errorName: error?.name || "Error"
+      await markDeliveryAccepted(delivery, workerId, sentMessage.key.id);
+      console.info("[pairing] WhatsApp accepted one private handoff message:", {
+        step: delivery.step
       });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
-      return;
-    }
-
-    if (requestState) requestState.status = "awaiting_delivery";
-    console.info("[pairing] Waiting for queued message delivery acknowledgement:", {
-      step: delivery.step
-    });
-    const acknowledged = await ackTracker.waitFor(sentMessage.key.id, 45000);
-
-    if (!acknowledged) {
-      let delay = 95000;
-      try {
-        delay = await persistDeliveryRetry(
+    } catch (error) {
+      if (sendReserved) {
+        await markDeliveryFailed(
           delivery,
           workerId,
-          "WhatsApp delivery acknowledgement was not received before timeout."
-        );
+          "The one-time send failed or could not be confirmed; automatic resend is disabled to prevent duplicate messages."
+        ).catch(() => {});
+        console.warn("[pairing] One-time handoff send failed; it will not be repeated.", {
+          step: delivery.step,
+          errorName: error?.name || "Error"
+        });
+        continue;
+      }
+
+      try {
+        await persistDeliveryRetry(delivery, workerId, "Could not reserve the one-time delivery attempt.");
       } catch {
-        console.error("[pairing] Acknowledgement timed out and retry state could not be saved; the lease will expire for recovery.");
+        console.error("[pairing] Delivery reservation failed and the lease will expire for safe recovery.");
       }
       if (requestState) requestState.status = "awaiting_delivery";
-      console.warn("[pairing] Message delivery remains unconfirmed; queued retry scheduled.", {
-        step: delivery.step,
-        retryDelayMs: delay
-      });
-      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, delay);
+      scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 15000);
       return;
     }
-
-    console.info("[pairing] Delivery acknowledgement confirmed and saved:", { step: delivery.step });
   }
 }
-
-async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}, ackTracker) {
+async function deliverSessionCode(sessionId, socket, requestState = null, flushAuthSaves = async () => {}) {
   const active = deliveryWorkers.get(sessionId);
   if (active) {
     if (active.socket === socket) return active.promise;
     return active.promise.finally(() => {
       if (sockets.get(sessionId) === socket) {
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker);
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves);
       }
     });
   }
 
-  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves, ackTracker)
+  const worker = runSessionDelivery(sessionId, socket, requestState, flushAuthSaves)
     .catch((error) => {
       if (requestState) {
         requestState.sessionIdDelivered = false;
@@ -252,7 +247,7 @@ async function deliverSessionCode(sessionId, socket, requestState = null, flushA
         statusCode: error?.output?.statusCode || error?.statusCode || null
       });
       if (sockets.get(sessionId) === socket) {
-        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, ackTracker, 30000);
+        scheduleDeliveryRetry(sessionId, socket, requestState, flushAuthSaves, 30000);
       }
     })
     .finally(() => {
@@ -284,19 +279,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   const auth = await createDatabaseAuthState(sessionId);
   const socket = makeWASocket(makeSocketOptions(auth));
   sockets.set(sessionId, socket);
-  const ackTracker = createDeliveryAckTracker(socket, {
-    onAcknowledged: async (messageId) => {
-      const persisted = await markDeliveryCompleteByMessageId(messageId);
-      if (persisted) console.info("[pairing] Delivery acknowledgement persisted by WhatsApp message ID.");
-    },
-    onStatus: ({ status, fromMe, failureCodes }) => {
-      console.info("[pairing] WhatsApp delivery status update:", {
-        status,
-        fromMe: fromMe === null ? "omitted" : fromMe,
-        failureCodes
-      });
-    }
-  });
+
 
   let pairingRequested = false;
   let deliveryStarted = false;
@@ -366,7 +349,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
 
       if (!deliveryStarted) {
         deliveryStarted = true;
-        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves, ackTracker).catch(() => {
+        void deliverSessionCode(sessionId, socket, requestState, flushAuthSaves).catch(() => {
           if (requestState) requestState.status = "awaiting_delivery";
           console.error("[pairing] Session handoff could not safely complete because authentication was not fully saved.");
         });
@@ -374,7 +357,6 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     }
 
     if (connection === "close") {
-      ackTracker.destroy();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.warn("[pairing] WhatsApp connection closed:", {
         statusCode: statusCode || null,
