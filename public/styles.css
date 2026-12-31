@@ -122,3 +122,66 @@ footer {
   .page { padding-top: 28px; }
   .panel { border-radius: 17px; }
 }
+
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 22px;
+}
+
+.mode-button {
+  min-height: 42px;
+  margin: 0;
+  border: 1px solid #3a465e;
+  border-radius: 10px;
+  background: #151c29;
+  color: #aeb8ca;
+  cursor: pointer;
+  letter-spacing: .06em;
+}
+
+.mode-button.selected {
+  border-color: #91a8d9;
+  background: #27344b;
+  color: #f4f6fb;
+}
+
+#pair-button {
+  background: #34415a;
+  color: #f4f6fb;
+  cursor: pointer;
+}
+
+#pair-button:hover:not(:disabled) { background: #40516f; }
+#pair-button:disabled { opacity: .65; cursor: wait; }
+
+.result {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px solid #34415e;
+  border-radius: 14px;
+  background: #111722;
+  text-align: center;
+}
+
+.qr-image {
+  display: block;
+  width: min(100%, 300px);
+  height: auto;
+  margin: 14px auto;
+  padding: 10px;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.pair-code {
+  margin: 16px 0;
+  color: #fff;
+  font-size: clamp(25px, 7vw, 34px);
+  font-weight: 800;
+  letter-spacing: .12em;
+  overflow-wrap: anywhere;
+}
+
+[hidden] { display: none !important; }
