@@ -98,7 +98,7 @@ app.post("/api/pairing", pairingLimiter, async (request, response) => {
   }
 });
 
-app.post("/api/qr", async (_request, response) => {
+app.post("/api/qr", pairingLimiter, async (_request, response) => {
   response.set("Cache-Control", "no-store");
   try {
     const result = await startQrPairing();
