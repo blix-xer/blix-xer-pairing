@@ -269,7 +269,7 @@ function makeSocketOptions(auth) {
   };
 }
 
-async function launchSocket(sessionId, phoneNumber = null, requestState = null) {
+async function launchSocket(sessionId, phoneNumber = null, requestState = null, pairingMode = "code") {
   const previous = sockets.get(sessionId);
   if (previous) {
     try { previous.end(undefined); } catch {}
@@ -307,6 +307,18 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
     if (connection) console.info("[pairing] WhatsApp connection state:", connection);
 
     if (
+      pairingMode === "qr" &&
+      qr &&
+      requestState &&
+      !requestState.qr
+    ) {
+      requestState.qr = qr;
+      requestState.status = "qr_ready";
+      requestState.resolveQr(qr);
+    }
+
+    if (
+      pairingMode === "code" &&
       phoneNumber &&
       !socket.authState.creds.registered &&
       !pairingRequested &&
@@ -410,7 +422,7 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null) 
   return socket;
 }
 
-export async function startPairing(rawPhone) {
+async function createPairingRequest({ rawPhone = null, mode = "code" } = {}) {
   if (!isConfigured()) {
     const error = new Error("Pairing service is not configured yet. The administrator must connect Supabase and set the server secrets.");
     error.statusCode = 503;
@@ -418,24 +430,29 @@ export async function startPairing(rawPhone) {
     throw error;
   }
 
-  const phone = normalizePhone(rawPhone);
-  const phoneHash = hashPhoneNumber(phone);
+  if (!["code", "qr"].includes(mode)) throw new Error("Unsupported pairing mode.");
+  const phone = mode === "code" ? normalizePhone(rawPhone) : null;
+  const phoneHash = mode === "code"
+    ? hashPhoneNumber(phone)
+    : hashPhoneNumber("qr:" + randomUUID());
   const supabase = getSupabase();
 
-  const { data: existing, error: lookupError } = await supabase
-    .from("whatsapp_sessions")
-    .select("id, status")
-    .eq("phone_hash", phoneHash)
-    .maybeSingle();
+  if (mode === "code") {
+    const { data: existing, error: lookupError } = await supabase
+      .from("whatsapp_sessions")
+      .select("id, status")
+      .eq("phone_hash", phoneHash)
+      .maybeSingle();
 
-  if (lookupError) throw new Error("Could not check for an existing WhatsApp session.");
-  if (existing && ["pending", "connected"].includes(existing.status)) {
-    const error = new Error("This WhatsApp number already has a pending or connected session.");
-    error.statusCode = 409;
-    error.publicMessage = error.message;
-    throw error;
+    if (lookupError) throw new Error("Could not check for an existing WhatsApp session.");
+    if (existing && ["pending", "connected"].includes(existing.status)) {
+      const error = new Error("This WhatsApp number already has a pending or connected session.");
+      error.statusCode = 409;
+      error.publicMessage = error.message;
+      throw error;
+    }
+    if (existing) await removeSession(existing.id);
   }
-  if (existing) await removeSession(existing.id);
 
   const sessionId = randomUUID();
   const sessionCode = makeSessionCode();
@@ -457,9 +474,6 @@ export async function startPairing(rawPhone) {
     });
 
   if (insertError) {
-    // Two requests for the same number can pass the initial lookup at nearly
-    // the same time. The database's unique phone_hash index is the final
-    // concurrency guard; report that race as the same safe duplicate response.
     if (insertError.code === "23505") {
       const error = new Error("This WhatsApp number already has a pending or connected session.");
       error.statusCode = 409;
@@ -477,12 +491,23 @@ export async function startPairing(rawPhone) {
   });
   void codePromise.catch(() => {});
 
+  let resolveQr;
+  let rejectQr;
+  const qrPromise = new Promise((resolve, reject) => {
+    resolveQr = resolve;
+    rejectQr = reject;
+  });
+  void qrPromise.catch(() => {});
+
   const requestState = {
     accessToken,
     status: "starting",
     code: null,
+    qr: null,
     resolveCode,
-    rejectCode
+    rejectCode,
+    resolveQr,
+    rejectQr
   };
   requests.set(requestId, requestState);
 
@@ -505,19 +530,27 @@ export async function startPairing(rawPhone) {
   expiry.unref?.();
 
   try {
-    await launchSocket(sessionId, phone, requestState);
-    let codeTimer;
-    const code = await Promise.race([
-      codePromise,
+    await launchSocket(sessionId, phone, requestState, mode);
+    let resultTimer;
+    const result = await Promise.race([
+      mode === "code" ? codePromise : qrPromise,
       new Promise((_, reject) => {
-        codeTimer = setTimeout(() => reject(new Error("WhatsApp did not provide a pairing code in time.")), 45000);
-        codeTimer.unref?.();
+        resultTimer = setTimeout(
+          () => reject(new Error(mode === "code"
+            ? "WhatsApp did not provide a pairing code in time."
+            : "WhatsApp did not provide a QR code in time.")),
+          45000
+        );
+        resultTimer.unref?.();
       })
-    ]).finally(() => clearTimeout(codeTimer));
+    ]).finally(() => clearTimeout(resultTimer));
 
-    return { requestId, accessToken, code };
+    return mode === "code"
+      ? { requestId, accessToken, code: result }
+      : { requestId, accessToken, qr: result };
   } catch (error) {
     console.error("[pairing] Pairing startup failed:", {
+      mode,
       name: error?.name || "Error",
       statusCode: error?.output?.statusCode || error?.statusCode || null
     });
@@ -528,11 +561,21 @@ export async function startPairing(rawPhone) {
       sockets.delete(sessionId);
     }
     await removeSession(sessionId).catch(() => {});
-    const publicError = new Error("Could not generate a pairing code. Please wait a moment and try again.");
+    const publicError = new Error(mode === "code"
+      ? "Could not generate a pairing code. Please wait a moment and try again."
+      : "Could not generate a QR code. Please wait a moment and try again.");
     publicError.statusCode = 502;
     publicError.publicMessage = publicError.message;
     throw publicError;
   }
+}
+
+export async function startPairing(rawPhone) {
+  return createPairingRequest({ rawPhone, mode: "code" });
+}
+
+export async function startQrPairing() {
+  return createPairingRequest({ mode: "qr" });
 }
 
 export function getPairingStatus(requestId, suppliedToken) {
