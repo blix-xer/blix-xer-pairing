@@ -306,14 +306,11 @@ async function launchSocket(sessionId, phoneNumber = null, requestState = null, 
     const { connection, lastDisconnect, qr } = update;
     if (connection) console.info("[pairing] WhatsApp connection state:", connection);
 
-    if (
-      pairingMode === "qr" &&
-      qr &&
-      requestState &&
-      !requestState.qr
-    ) {
+    if (pairingMode === "qr" && qr && requestState) {
       requestState.qr = qr;
-      requestState.status = "qr_ready";
+      if (["starting", "qr_ready"].includes(requestState.status)) {
+        requestState.status = "qr_ready";
+      }
       requestState.resolveQr(qr);
     }
 
@@ -583,7 +580,11 @@ export function getPairingStatus(requestId, suppliedToken) {
   if (!requestState || !constantTimeTokenMatch(requestState.accessToken, suppliedToken)) {
     return null;
   }
-  return { status: requestState.status, sessionIdDelivered: requestState.sessionIdDelivered === true };
+  return {
+    status: requestState.status,
+    sessionIdDelivered: requestState.sessionIdDelivered === true,
+    qr: ["starting", "qr_ready"].includes(requestState.status) ? requestState.qr : null
+  };
 }
 
 export async function markSessionLoggedOut(sessionCode) {
