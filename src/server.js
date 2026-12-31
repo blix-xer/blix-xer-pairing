@@ -1,10 +1,11 @@
 import "dotenv/config";
 import express from "express";
+import QRCode from "qrcode";
 import helmet from "helmet";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startPairing, getPairingStatus, markSessionLoggedOut, restoreSessions } from "./sessionManager.js";
+import { startPairing, startQrPairing, getPairingStatus, markSessionLoggedOut, restoreSessions } from "./sessionManager.js";
 import { isConfigured } from "./database.js";
 import { normalizePhone } from "./phoneNumber.js";
 import { hashPhoneNumber } from "./security.js";
@@ -94,6 +95,26 @@ app.post("/api/pairing", pairingLimiter, async (request, response) => {
   } catch (error) {
     const status = Number(error?.statusCode) || 400;
     response.status(status).json({ error: error?.publicMessage || "Unable to start pairing. Please try again later." });
+  }
+});
+
+app.post("/api/qr", async (_request, response) => {
+  response.set("Cache-Control", "no-store");
+  try {
+    const result = await startQrPairing();
+    const qrImage = await QRCode.toDataURL(result.qr, {
+      errorCorrectionLevel: "M",
+      margin: 2,
+      width: 300
+    });
+    response.status(201).json({
+      requestId: result.requestId,
+      accessToken: result.accessToken,
+      qrImage
+    });
+  } catch (error) {
+    const status = Number(error?.statusCode) || 400;
+    response.status(status).json({ error: error?.publicMessage || "Unable to start QR pairing. Please try again later." });
   }
 });
 
