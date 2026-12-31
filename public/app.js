@@ -13,6 +13,7 @@ const codeModeButton = document.querySelector("#code-mode");
 
 let selectedMode = "qr";
 let pollController = null;
+let lastQrImage = null;
 
 function selectMode(mode) {
   selectedMode = mode;
@@ -25,6 +26,7 @@ function selectMode(mode) {
   phoneInput.required = !isQr;
   pairButton.textContent = isQr ? "GENERATE QR CODE" : "GENERATE PAIRING CODE";
   resultElement.hidden = true;
+  lastQrImage = null;
   statusElement.textContent = isQr
     ? "Generate a QR code, then scan it using WhatsApp Linked devices."
     : "Enter your WhatsApp number to request a one-time pairing code.";
@@ -75,6 +77,7 @@ pairForm.addEventListener("submit", async (event) => {
 
     if (selectedMode === "qr") {
       resultLabel.textContent = "SCAN THIS QR WITH WHATSAPP";
+      lastQrImage = data.qrImage;
       qrImageElement.src = data.qrImage;
       qrImageElement.hidden = false;
       codeElement.hidden = true;
@@ -112,6 +115,12 @@ async function pollStatus(requestId, accessToken, signal) {
       });
       if (!response.ok) throw new Error("Pairing status expired. Start a new request.");
       const data = await response.json();
+
+      if (selectedMode === "qr" && data.qrImage && data.qrImage !== lastQrImage) {
+        lastQrImage = data.qrImage;
+        qrImageElement.src = data.qrImage;
+        qrImageElement.hidden = false;
+      }
 
       if (data.status === "connected" && data.sessionIdDelivered) {
         pairStatusElement.textContent = "Connected. WhatsApp accepted your Session ID for private delivery to your own chat.";
