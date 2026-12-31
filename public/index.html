@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#10131b">
   <meta name="description" content="Blix-xer WhatsApp pairing service">
   <title>BLIX-XER PAIRING</title>
-  <link rel="stylesheet" href="/styles.css?v=20261223-3">
-  <script src="/app.js?v=20261223-3" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261231-1">
+  <script src="/app.js?v=20261231-1" defer></script>
 </head>
 <body>
   <main class="page">
@@ -22,26 +22,34 @@
     <section class="panel" aria-labelledby="panel-title">
       <p class="eyebrow">MULTI-USER SESSION CONNECT</p>
       <h2 id="panel-title">Connect your WhatsApp</h2>
-      <p class="intro">Enter your own WhatsApp number. Indian 10-digit mobile numbers are accepted; other countries should include the country code.</p>
+      <p class="intro">Choose how you want to link your own WhatsApp account. Both methods create the same secure SPIDER-MD Session ID.</p>
+
+      <div class="mode-switch" role="group" aria-label="Choose pairing method">
+        <button id="qr-mode" class="mode-button selected" type="button" aria-pressed="true">QR CODE</button>
+        <button id="code-mode" class="mode-button" type="button" aria-pressed="false">PAIRING CODE</button>
+      </div>
 
       <form id="pair-form">
-        <label for="phone">Phone number with country code</label>
-        <input id="phone" name="phone" type="tel" inputmode="tel"
-          autocomplete="tel" placeholder="Example: +91 98765 43210"
-          minlength="8" maxlength="20" pattern="[+0-9 ()-]{8,20}" required>
-        <button id="pair-button" type="submit">GENERATE PAIRING CODE</button>
+        <div id="phone-field" hidden>
+          <label for="phone">Phone number with country code</label>
+          <input id="phone" name="phone" type="tel" inputmode="tel"
+            autocomplete="tel" placeholder="Example: +91 98765 43210"
+            minlength="8" maxlength="20" pattern="[+0-9 ()-]{8,20}">
+        </div>
+        <button id="pair-button" type="submit">GENERATE QR CODE</button>
       </form>
 
       <section id="result" class="result" hidden aria-live="polite">
-        <p class="eyebrow">YOUR PAIRING CODE</p>
-        <p id="pair-code" class="pair-code">--------</p>
+        <p id="result-label" class="eyebrow">SCAN WITH WHATSAPP</p>
+        <img id="qr-image" class="qr-image" alt="WhatsApp device-linking QR code" hidden>
+        <p id="pair-code" class="pair-code" hidden>--------</p>
         <p id="pair-status" class="status">Waiting for WhatsApp confirmation…</p>
       </section>
 
       <p id="status" class="status" role="status" aria-live="polite">
-        Enter your number to request a one-time pairing code.
+        Select QR Code or Pairing Code to begin.
       </p>
-      <p class="notice">Only pair an account you own. Enter the code inside WhatsApp → Linked devices. Never share your pairing code or Session ID with anyone. Your Session ID will be sent to your own WhatsApp chat after successful pairing.</p>
+      <p class="notice">Only link an account you own. In WhatsApp, open Linked devices and follow the instructions shown here. Never share your QR code, pairing code, or Session ID. Your Session ID is sent privately to your own WhatsApp chat after successful pairing.</p>
     </section>
 
     <footer>BLIX-XER · ENCRYPTED SESSION STORAGE · MULTI-USER PAIRING</footer>
