@@ -118,12 +118,21 @@ app.post("/api/qr", pairingLimiter, async (_request, response) => {
   }
 });
 
-app.get("/api/pairing/:requestId", (request, response) => {
+app.get("/api/pairing/:requestId", async (request, response) => {
   response.set("Cache-Control", "no-store");
-  const token = request.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  const token = request.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
   const result = getPairingStatus(request.params.requestId, token);
   if (!result) return response.status(404).json({ error: "Pairing request expired or not found." });
-  response.json(result);
+
+  const { qr, ...status } = result;
+  if (qr) {
+    status.qrImage = await QRCode.toDataURL(qr, {
+      errorCorrectionLevel: "M",
+      margin: 2,
+      width: 300
+    });
+  }
+  response.json(status);
 });
 
 app.use(express.static(path.join(projectRoot, "public"), {
