@@ -4,7 +4,9 @@
   "private": true,
   "description": "Multi-user WhatsApp pairing website with encrypted Supabase session persistence.",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
@@ -17,6 +19,7 @@
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
-    "pino": "^9.9.0"
+    "pino": "^9.9.0",
+    "qrcode": "^1.5.4"
   }
 }
