@@ -104,8 +104,15 @@ async function runSessionDelivery(sessionId, socket, requestState, flushAuthSave
   }
 
   if (requestState) requestState.status = "syncing";
-  console.info("[pairing] Waiting for WhatsApp connection to settle before one-time Session ID delivery.");
-  await new Promise((resolve) => setTimeout(resolve, 5000));
+  // The connection.update "open" event already signals a ready socket.
+  // Avoid an unconditional five-second delay; only wait briefly if Baileys
+  // has not populated the connected account JID yet.
+  console.info("[pairing] WhatsApp connection is open; preparing one-time Session ID delivery.");
+  const identityDeadline = Date.now() + 2000;
+  while (!socket.user?.id && Date.now() < identityDeadline) {
+    if (sockets.get(sessionId) !== socket) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   if (sockets.get(sessionId) !== socket) return;
 
   await ensureDeliveryQueue(sessionId);
