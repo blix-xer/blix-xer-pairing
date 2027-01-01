@@ -434,23 +434,8 @@ async function createPairingRequest({ rawPhone = null, mode = "code" } = {}) {
     : hashPhoneNumber("qr:" + randomUUID());
   const supabase = getSupabase();
 
-  if (mode === "code") {
-    const { data: existing, error: lookupError } = await supabase
-      .from("whatsapp_sessions")
-      .select("id, status")
-      .eq("phone_hash", phoneHash)
-      .maybeSingle();
-
-    if (lookupError) throw new Error("Could not check for an existing WhatsApp session.");
-    if (existing && ["pending", "connected"].includes(existing.status)) {
-      const error = new Error("This WhatsApp number already has a pending or connected session.");
-      error.statusCode = 409;
-      error.publicMessage = error.message;
-      throw error;
-    }
-    if (existing) await removeSession(existing.id);
-  }
-
+  // Every pairing request gets its own session row. A phone number may
+  // pair again even when an earlier session is pending or connected.
   const sessionId = randomUUID();
   const sessionCode = makeSessionCode();
   const requestId = randomUUID();
@@ -471,12 +456,6 @@ async function createPairingRequest({ rawPhone = null, mode = "code" } = {}) {
     });
 
   if (insertError) {
-    if (insertError.code === "23505") {
-      const error = new Error("This WhatsApp number already has a pending or connected session.");
-      error.statusCode = 409;
-      error.publicMessage = error.message;
-      throw error;
-    }
     throw new Error("Could not create a new WhatsApp session.");
   }
 
