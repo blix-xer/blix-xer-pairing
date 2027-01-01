@@ -4,7 +4,7 @@
 
 create table if not exists public.whatsapp_sessions (
   id uuid primary key,
-  phone_hash text not null unique,
+  phone_hash text not null,
   session_code text not null unique,
   encrypted_creds text not null,
   session_id_delivered boolean not null default false,
@@ -28,6 +28,10 @@ alter table public.whatsapp_sessions
 
 create unique index if not exists whatsapp_sessions_session_code_uidx
   on public.whatsapp_sessions (session_code);
+
+-- A phone number can have multiple independent pairing sessions.
+create index if not exists whatsapp_sessions_phone_hash_idx
+  on public.whatsapp_sessions (phone_hash);
 
 create table if not exists public.whatsapp_session_keys (
   session_id uuid not null references public.whatsapp_sessions(id) on delete cascade,
